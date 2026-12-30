@@ -1,14 +1,14 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\File\UploadedFile as SymfonyUploadedFile;
-use Tomorrowxxy\DcatAdminVditor\Http\Controllers\UploadController;
-use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
-use Tomorrowxxy\DcatAdminVditor\Tests\Support\TestRegistry;
+use Ugeek\DcatAdminVditor\Http\Controllers\UploadController;
+use Ugeek\DcatAdminVditor\Support\UploadPayload;
+use Ugeek\DcatAdminVditor\Tests\Support\TestRegistry;
 
 class UploadControllerTest extends TestCase
 {

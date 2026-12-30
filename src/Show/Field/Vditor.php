@@ -1,11 +1,11 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Show\Field;
+namespace Ugeek\DcatAdminVditor\Show\Field;
 
 use Dcat\Admin\Admin;
 use Dcat\Admin\Show\AbstractField;
-use Tomorrowxxy\DcatAdminVditor\Form\Field\Vditor as FormVditor;
-use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
+use Ugeek\DcatAdminVditor\Form\Field\Vditor as FormVditor;
+use Ugeek\DcatAdminVditor\VditorServiceProvider;
 use Throwable;
 
 /**
@@ -54,10 +54,10 @@ class Vditor extends AbstractField
             'themeMode' => $themeMode,
         ];
 
-        return Admin::view('tomorrowxxy.dcat-admin-vditor::show.vditor', [
+        return Admin::view('ugeek.dcat-admin-vditor::show.vditor', [
             'value'             => (string) ($this->value ?? ''),
             'previewConfigJson' => FormVditor::encodeSafeJson($previewConfig),
-            'assetAlias'        => '@tomorrowxxy.dcat-admin-vditor',
+            'assetAlias'        => '@ugeek.dcat-admin-vditor',
         ]);
     }
 
@@ -69,7 +69,7 @@ class Vditor extends AbstractField
         try {
             return VditorServiceProvider::resolveCdn();
         } catch (Throwable $e) {
-            return '/vendor/dcat-admin-extensions/tomorrowxxy/dcat-admin-vditor/vditor';
+            return '/vendor/dcat-admin-extensions/ugeek/dcat-admin-vditor/vditor';
         }
     }
 

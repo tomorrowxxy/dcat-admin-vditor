@@ -1,5 +1,5 @@
 {
-    "name": "tomorrowxxy/dcat-admin-vditor",
+    "name": "ugeek/dcat-admin-vditor",
     "description": "Vditor 4.x Markdown editor extension for Dcat Admin 2.x with hardened upload security, PJAX/Modal/hasMany/DarkMode support.",
     "type": "library",
     "keywords": [
@@ -14,8 +14,8 @@
     "license": "MIT",
     "authors": [
         {
-            "name": "tomorrowxxy",
-            "email": "tomorrowxxy@foxmail.com"
+            "name": "ugeek",
+            "email": "ugeek@qq.com"
         }
     ],
     "require": {
@@ -28,19 +28,19 @@
     },
     "autoload": {
         "psr-4": {
-            "Tomorrowxxy\\DcatAdminVditor\\": "src/"
+            "Ugeek\\DcatAdminVditor\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Tomorrowxxy\\DcatAdminVditor\\Tests\\": "tests/"
+            "Ugeek\\DcatAdminVditor\\Tests\\": "tests/"
         }
     },
     "extra": {
-        "dcat-admin": "Tomorrowxxy\\DcatAdminVditor\\VditorServiceProvider",
+        "dcat-admin": "Ugeek\\DcatAdminVditor\\VditorServiceProvider",
         "laravel": {
             "providers": [
-                "Tomorrowxxy\\DcatAdminVditor\\VditorServiceProvider"
+                "Ugeek\\DcatAdminVditor\\VditorServiceProvider"
             ]
         }
     },

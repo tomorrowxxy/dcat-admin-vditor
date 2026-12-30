@@ -1,11 +1,11 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
-use Tomorrowxxy\DcatAdminVditor\Support\FileValidator;
+use Ugeek\DcatAdminVditor\Support\FileValidator;
 
 class FileValidatorTest extends TestCase
 {

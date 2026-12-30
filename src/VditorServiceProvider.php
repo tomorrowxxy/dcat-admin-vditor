@@ -1,13 +1,13 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor;
+namespace Ugeek\DcatAdminVditor;
 
 use Dcat\Admin\Admin;
 use Dcat\Admin\Extend\ServiceProvider;
 use Dcat\Admin\Form;
 use Dcat\Admin\Show\Field as ShowField;
-use Tomorrowxxy\DcatAdminVditor\Form\Field\Vditor as FormVditor;
-use Tomorrowxxy\DcatAdminVditor\Show\Field\Vditor as ShowVditor;
+use Ugeek\DcatAdminVditor\Form\Field\Vditor as FormVditor;
+use Ugeek\DcatAdminVditor\Show\Field\Vditor as ShowVditor;
 
 class VditorServiceProvider extends ServiceProvider
 {
@@ -111,7 +111,7 @@ class VditorServiceProvider extends ServiceProvider
             return $custom;
         }
 
-        $name = static::instance()->getName() ?: 'tomorrowxxy.dcat-admin-vditor';
+        $name = static::instance()->getName() ?: 'ugeek.dcat-admin-vditor';
 
         return rtrim((string) admin_asset('@'.$name.'.path/vditor'), '/');
     }

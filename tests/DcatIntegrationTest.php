@@ -1,11 +1,11 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use Dcat\Admin\Admin;
 use PHPUnit\Framework\TestCase;
-use Tomorrowxxy\DcatAdminVditor\Form\Field\Vditor;
-use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
+use Ugeek\DcatAdminVditor\Form\Field\Vditor;
+use Ugeek\DcatAdminVditor\VditorServiceProvider;
 
 /**
  * 集成验证：
@@ -23,7 +23,7 @@ class DcatIntegrationTest extends TestCase
 
         $composer = json_decode((string) file_get_contents($rootDir.'/composer.json'), true);
         $this->assertIsArray($composer);
-        $this->assertSame('tomorrowxxy/dcat-admin-vditor', $composer['name'] ?? null);
+        $this->assertSame('ugeek/dcat-admin-vditor', $composer['name'] ?? null);
         $this->assertSame(VditorServiceProvider::class, $composer['extra']['dcat-admin'] ?? null);
         $this->assertArrayNotHasKey('dcat/laravel-admin', $composer['require'] ?? []);
         $this->assertArrayNotHasKey('dcat/laravel-admin', $composer['require-dev'] ?? []);
@@ -37,7 +37,7 @@ class DcatIntegrationTest extends TestCase
         $vditorConfigJson = Vditor::encodeSafeJson([
             'options' => [
                 'placeholder' => '</script><script>alert(2)</script>',
-                'cdn'         => '/vendor/dcat-admin-extensions/tomorrowxxy/dcat-admin-vditor/vditor',
+                'cdn'         => '/vendor/dcat-admin-extensions/ugeek/dcat-admin-vditor/vditor',
             ],
             'themeMode' => 'auto',
             'readOnly'  => false,
@@ -53,7 +53,7 @@ class DcatIntegrationTest extends TestCase
             .'<textarea class="dcat-vditor-textarea d-none" name="content">%s</textarea>'
             .'</div>'
             .'</div></div>'
-            .'<script require="@tomorrowxxy.dcat-admin-vditor" init="#form-1 .dcat-vditor-field.field_content._normal_">'
+            .'<script require="@ugeek.dcat-admin-vditor" init="#form-1 .dcat-vditor-field.field_content._normal_">'
             .'if (window.DcatVditor) { window.DcatVditor.mount($this[0], %s); }'
             .'</script>',
             htmlspecialchars($maliciousMarkdown, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),

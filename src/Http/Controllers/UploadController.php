@@ -1,6 +1,6 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Http\Controllers;
+namespace Ugeek\DcatAdminVditor\Http\Controllers;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\JsonResponse;
@@ -8,9 +8,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
-use Tomorrowxxy\DcatAdminVditor\Support\FileValidator;
-use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
-use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
+use Ugeek\DcatAdminVditor\Support\FileValidator;
+use Ugeek\DcatAdminVditor\Support\UploadPayload;
+use Ugeek\DcatAdminVditor\VditorServiceProvider;
 use Throwable;
 
 /**

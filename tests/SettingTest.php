@@ -1,11 +1,11 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
-use Tomorrowxxy\DcatAdminVditor\Setting;
+use Ugeek\DcatAdminVditor\Setting;
 
 class SettingTest extends TestCase
 {

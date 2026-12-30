@@ -1,10 +1,10 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor;
+namespace Ugeek\DcatAdminVditor;
 
 use Dcat\Admin\Extend\Setting as Form;
 use InvalidArgumentException;
-use Tomorrowxxy\DcatAdminVditor\Support\FileValidator;
+use Ugeek\DcatAdminVditor\Support\FileValidator;
 
 class Setting extends Form
 {

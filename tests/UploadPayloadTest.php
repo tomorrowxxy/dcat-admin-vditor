@@ -1,10 +1,10 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
+use Ugeek\DcatAdminVditor\Support\UploadPayload;
 
 class UploadPayloadTest extends TestCase
 {

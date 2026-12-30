@@ -241,7 +241,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
         readOnly: false,
         disabled: false,
         options: {
-            cdn: '/vendor/dcat-admin-extensions/tomorrowxxy/dcat-admin-vditor/vditor',
+            cdn: '/vendor/dcat-admin-extensions/ugeek/dcat-admin-vditor/vditor',
             upload: {
                 url: '/admin/dcat-vditor/upload',
             },

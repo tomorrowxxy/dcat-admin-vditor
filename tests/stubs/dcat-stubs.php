@@ -5,7 +5,7 @@
  * 文件 MIME 检测仍调用真实的 PHP ext-fileinfo (finfo_file)。
  */
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests\Support {
+namespace Ugeek\DcatAdminVditor\Tests\Support {
     class TestRegistry
     {
         /** @var array */
@@ -193,7 +193,7 @@ namespace Illuminate\Support {
 
 namespace Illuminate\Support\Facades {
     use RuntimeException;
-    use Tomorrowxxy\DcatAdminVditor\Tests\Support\TestRegistry;
+    use Ugeek\DcatAdminVditor\Tests\Support\TestRegistry;
 
     if (! class_exists(Storage::class)) {
         class Storage
@@ -273,7 +273,7 @@ namespace Dcat\Admin\Extend {
 
             public function getName()
             {
-                return $this->name ?: 'tomorrowxxy.dcat-admin-vditor';
+                return $this->name ?: 'ugeek.dcat-admin-vditor';
             }
 
             public function getAlias()
@@ -490,7 +490,7 @@ namespace Dcat\Admin {
 
 namespace {
     use Illuminate\Http\JsonResponse;
-    use Tomorrowxxy\DcatAdminVditor\Tests\Support\TestRegistry;
+    use Ugeek\DcatAdminVditor\Tests\Support\TestRegistry;
 
     if (! function_exists('config')) {
         function config($key = null, $default = null)

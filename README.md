@@ -5,7 +5,7 @@
 ## 核心特性
 
 - **内置最新 Vditor `4.0.1`**：支持即时渲染 (`ir`)、所见即所得 (`wysiwyg`)、分屏预览 (`sv`) 三种模式，完整支持代码高亮、KaTeX/MathJax 公式（含 4.0.1 `inlineMath`）、Mermaid/ECharts/Graphviz 图表、大纲、字数统计等。
-- **开箱即用 & 离线友好**：完整打包 Vditor `4.0.1` 运行时静态资源，启用扩展后自动发布到 `public/vendor/dcat-admin-extensions/tomorrowxxy/dcat-admin-vditor`，内网/国内环境零外部 CDN 依赖；也支持在后台设置或字段中切换至 jsDelivr/unpkg/自建 CDN。
+- **开箱即用 & 离线友好**：完整打包 Vditor `4.0.1` 运行时静态资源，启用扩展后自动发布到 `public/vendor/dcat-admin-extensions/ugeek/dcat-admin-vditor`，内网/国内环境零外部 CDN 依赖；也支持在后台设置或字段中切换至 jsDelivr/unpkg/自建 CDN。
 - **Form 与 Show 双场景支持**：
   - 表单编辑：`$form->vditor('content', '内容')`
   - 详情安全渲染：`$show->field('content', '内容')->vditor()`
@@ -38,21 +38,21 @@
 ### 1. Composer 安装
 
 ```bash
-composer require tomorrowxxy/dcat-admin-vditor
+composer require ugeek/dcat-admin-vditor
 ```
 
-或在本地开发时通过 Composer `path` / `vcs` 仓库引入，也可直接放入 `dcat-admin-extensions/tomorrowxxy/dcat-admin-vditor`。
+或在本地开发时通过 Composer `path` / `vcs` 仓库引入，也可直接放入 `dcat-admin-extensions/ugeek/dcat-admin-vditor`。
 
 ### 2. 启用扩展
 
-进入 Dcat Admin 后台 **「开发工具 -> 扩展」**，找到 `tomorrowxxy.dcat-admin-vditor`（**Vditor Markdown Editor**），点击 **「更新」**（自动发布静态资源）并 **「启用」**。
+进入 Dcat Admin 后台 **「开发工具 -> 扩展」**，找到 `ugeek.dcat-admin-vditor`（**Vditor Markdown Editor**），点击 **「更新」**（自动发布静态资源）并 **「启用」**。
 
 如需手动重新发布静态资源：
 
 ```bash
-php artisan admin:ext-update tomorrowxxy.dcat-admin-vditor
+php artisan admin:ext-update ugeek.dcat-admin-vditor
 # 或
-php artisan vendor:publish --tag=tomorrowxxy.dcat-admin-vditor --force
+php artisan vendor:publish --tag=ugeek.dcat-admin-vditor --force
 ```
 
 ## 使用方式

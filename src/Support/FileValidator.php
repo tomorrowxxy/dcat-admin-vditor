@@ -1,6 +1,6 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Support;
+namespace Ugeek\DcatAdminVditor\Support;
 
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\File\UploadedFile;

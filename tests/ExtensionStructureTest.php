@@ -1,11 +1,11 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
-use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
+use Ugeek\DcatAdminVditor\VditorServiceProvider;
 
 class ExtensionStructureTest extends TestCase
 {
@@ -24,18 +24,18 @@ class ExtensionStructureTest extends TestCase
 
         $data = json_decode((string) file_get_contents($composerPath), true);
         $this->assertIsArray($data);
-        $this->assertSame('tomorrowxxy/dcat-admin-vditor', $data['name'] ?? null);
+        $this->assertSame('ugeek/dcat-admin-vditor', $data['name'] ?? null);
         $this->assertSame('library', $data['type'] ?? null);
         $this->assertArrayNotHasKey('alias', $data, 'Top-level alias breaks strict Composer 2.x schema; use ServiceProvider::getAlias() instead.');
         $this->assertSame(
-            'Tomorrowxxy\\DcatAdminVditor\\VditorServiceProvider',
+            'Ugeek\\DcatAdminVditor\\VditorServiceProvider',
             $data['extra']['dcat-admin'] ?? null
         );
         $this->assertContains(
-            'Tomorrowxxy\\DcatAdminVditor\\VditorServiceProvider',
+            'Ugeek\\DcatAdminVditor\\VditorServiceProvider',
             $data['extra']['laravel']['providers'] ?? []
         );
-        $this->assertSame('src/', $data['autoload']['psr-4']['Tomorrowxxy\\DcatAdminVditor\\'] ?? null);
+        $this->assertSame('src/', $data['autoload']['psr-4']['Ugeek\\DcatAdminVditor\\'] ?? null);
     }
 
     public function testVersionFileExistsAndReturnsValidMap(): void

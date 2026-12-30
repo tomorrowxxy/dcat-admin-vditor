@@ -1,12 +1,12 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Tests;
+namespace Ugeek\DcatAdminVditor\Tests;
 
 use PHPUnit\Framework\TestCase;
-use Tomorrowxxy\DcatAdminVditor\Form\Field\Vditor;
-use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
-use Tomorrowxxy\DcatAdminVditor\Tests\Support\TestRegistry;
-use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
+use Ugeek\DcatAdminVditor\Form\Field\Vditor;
+use Ugeek\DcatAdminVditor\Support\UploadPayload;
+use Ugeek\DcatAdminVditor\Tests\Support\TestRegistry;
+use Ugeek\DcatAdminVditor\VditorServiceProvider;
 
 class VditorFieldTest extends TestCase
 {

@@ -1,12 +1,12 @@
 <?php
 
-namespace Tomorrowxxy\DcatAdminVditor\Form\Field;
+namespace Ugeek\DcatAdminVditor\Form\Field;
 
 use Dcat\Admin\Form\Field;
 use Dcat\Admin\Support\Helper;
-use Tomorrowxxy\DcatAdminVditor\Support\FileValidator;
-use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
-use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
+use Ugeek\DcatAdminVditor\Support\FileValidator;
+use Ugeek\DcatAdminVditor\Support\UploadPayload;
+use Ugeek\DcatAdminVditor\VditorServiceProvider;
 use Throwable;
 
 /**
@@ -19,7 +19,7 @@ class Vditor extends Field
      *
      * @var string
      */
-    protected $view = 'tomorrowxxy.dcat-admin-vditor::form.vditor';
+    protected $view = 'ugeek.dcat-admin-vditor::form.vditor';
 
     /**
      * Laravel locale 到 Vditor 4.0.1 内置语言包的映射表。
@@ -511,7 +511,7 @@ class Vditor extends Field
         $this->addVariables([
             'vditorConfigJson' => self::encodeSafeJson($vditorConfig),
             'isDisabled'       => $isDisabled,
-            'assetAlias'       => '@tomorrowxxy.dcat-admin-vditor',
+            'assetAlias'       => '@ugeek.dcat-admin-vditor',
         ]);
 
         return parent::render();
@@ -697,7 +697,7 @@ class Vditor extends Field
             return VditorServiceProvider::resolveCdn($this->customCdn);
         } catch (Throwable $e) {
             return VditorServiceProvider::normalizeCdn((string) $this->customCdn)
-                ?: '/vendor/dcat-admin-extensions/tomorrowxxy/dcat-admin-vditor/vditor';
+                ?: '/vendor/dcat-admin-extensions/ugeek/dcat-admin-vditor/vditor';
         }
     }
 
