@@ -139,6 +139,7 @@ class VditorFieldTest extends TestCase
         $this->assertSame('https://cdn.example.com/vditor', $options['cdn']);
         $this->assertSame('wysiwyg', $options['mode']);
         $this->assertSame(600, $options['height']);
+        $this->assertSame(99999999, $options['fullscreen']['index']);
         $this->assertFalse($options['cache']['enable']);
         $this->assertTrue($options['preview']['markdown']['sanitize']);
         $this->assertFalse($options['preview']['markdown']['inlineMath']);
@@ -147,7 +148,8 @@ class VditorFieldTest extends TestCase
         $this->assertSame(5000, $options['counter']['max']);
         $this->assertSame('text', $options['counter']['type']);
 
-        // 上传 URL 中不能泄露 _token、disk 或 dir
+        // 内置上传 URL 应为站内相对路径，不带协议/域名，且不泄露 _token、disk 或 dir
+        $this->assertSame('/admin/dcat-vditor/upload', $options['upload']['url']);
         $this->assertStringNotContainsString('_token', $options['upload']['url']);
         $this->assertStringNotContainsString('disk=', $options['upload']['url']);
         $this->assertStringNotContainsString('dir=', $options['upload']['url']);
@@ -252,5 +254,26 @@ class VditorFieldTest extends TestCase
         $this->assertSame('ja_JP', $config['options']['lang']);
         $this->assertSame('https://cdn.show.example/vditor/dist/css/content-theme', $config['options']['theme']['path']);
         $this->assertStringContainsString('"k": "v"', $rendered['data']['value']);
+    }
+
+    public function testRelativeUploadUrlAndLinkToImgUrlChainableApi(): void
+    {
+        $field = new Vditor('content', ['内容']);
+        $field->uploadUrl('custom/upload')
+            ->linkToImgUrl('custom/fetch-img');
+
+        $options = $field->buildVditorOptions();
+        $this->assertSame('/admin/custom/upload', $options['upload']['url']);
+        $this->assertSame('/admin/custom/fetch-img', $options['upload']['linkToImgUrl']);
+        $this->assertTrue($options['upload']['withCredentials']);
+
+        $externalField = new Vditor('content', ['内容']);
+        $externalField->uploadUrl('/api/v1/upload')
+            ->linkToImgUrl('https://img-proxy.example.org/fetch');
+
+        $extOpts = $externalField->buildVditorOptions();
+        $this->assertSame('/api/v1/upload', $extOpts['upload']['url']);
+        $this->assertSame('https://img-proxy.example.org/fetch', $extOpts['upload']['linkToImgUrl']);
+        $this->assertFalse($extOpts['upload']['withCredentials']);
     }
 }

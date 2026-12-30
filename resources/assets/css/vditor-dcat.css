@@ -10,13 +10,13 @@
 }
 
 .dcat-vditor-field .vditor--fullscreen {
-    z-index: 99999 !important;
+    z-index: 99999999 !important;
     border-radius: 0;
 }
 
-/* 确保双击查看大图浮层始终位于全屏编辑器与 Dcat 顶栏/弹窗之上 */
+/* 确保双击查看大图浮层始终位于全屏编辑器与 Dcat Layer 弹窗（起始 z-index 19891014）之上 */
 .vditor-img {
-    z-index: 100000 !important;
+    z-index: 100000000 !important;
 }
 
 .dcat-vditor-field .vditor-toolbar {

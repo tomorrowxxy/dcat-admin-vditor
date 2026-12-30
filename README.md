@@ -86,9 +86,11 @@ $form->vditor('content', '文章内容')
         ],
     ]);
 
-// 禁用上传 / 自定义上传接口
+// 禁用上传 / 自定义上传接口 / 粘贴外链图片自动转存接口
 $form->vditor('note')->disableUpload();
-$form->vditor('body')->uploadUrl('custom/vditor-upload'); // 亦兼容 ->imageUrl()
+$form->vditor('body')
+    ->uploadUrl('custom/vditor-upload')        // 亦兼容 ->imageUrl()，站内路径自动生成相对路径
+    ->linkToImgUrl('custom/vditor-fetch-img'); // 粘贴飞书/公众号等外链图片自动转存，完成后自动同步表单值
 
 // 只读或禁用
 $form->vditor('readonly_md')->readOnly();

@@ -37,6 +37,7 @@ return [
     'invalid_upload_directory' => 'Upload directory may only contain alphanumeric, _, -, / characters without traversal.',
     'invalid_extra_options'    => 'Extra Vditor options must be a valid JSON object.',
     'file_type_not_allowed'    => 'File type is not allowed.',
+    'uploading_wait'           => 'Files are still uploading, please wait before submitting.',
     'upload_no_file'           => 'No file uploaded.',
     'upload_too_many_files'    => 'Too many files uploaded at once.',
     'upload_invalid_disk'      => 'Invalid storage disk configuration.',

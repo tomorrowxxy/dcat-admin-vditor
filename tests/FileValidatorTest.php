@@ -58,6 +58,18 @@ class FileValidatorTest extends TestCase
 
         $this->assertSame('gif', $resGif['extension']);
         $this->assertSame('image/gif', $resGif['mime']);
+
+        // 剪贴板粘贴的无后缀截图（如 blob / image）应基于真实魔数 MIME 自动推断扩展名通过校验
+        $pastedBlob = $this->makeTempUploadedFile($this->tinyValidPngBytes(), 'blob', 'image/png');
+        $resBlob = FileValidator::validate($pastedBlob, FileValidator::DEFAULT_ALLOWED_EXTENSIONS, 1024 * 1024);
+
+        $this->assertSame('png', $resBlob['extension']);
+        $this->assertSame('image/png', $resBlob['mime']);
+
+        // 无后缀恶意 PHP 内容仍必须拦截
+        $pastedPhp = $this->makeTempUploadedFile('<?php echo 1; ?>', 'blob', 'image/png');
+        $this->expectException(InvalidArgumentException::class);
+        FileValidator::validate($pastedPhp, FileValidator::DEFAULT_ALLOWED_EXTENSIONS, 1024 * 1024);
     }
 
     public function testPhpWebshellIsBlockedEvenIfMisconfiguredInAllowList(): void

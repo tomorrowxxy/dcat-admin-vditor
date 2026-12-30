@@ -94,6 +94,64 @@
         return undefined;
     }
 
+    var MIME_EXT_MAP = {
+        'image/jpeg': '.jpg',
+        'image/pjpeg': '.jpg',
+        'image/png': '.png',
+        'image/gif': '.gif',
+        'image/webp': '.webp',
+        'image/bmp': '.bmp',
+        'image/x-ms-bmp': '.bmp',
+        'image/x-windows-bmp': '.bmp',
+        'image/x-icon': '.ico',
+        'image/vnd.microsoft.icon': '.ico',
+        'image/avif': '.avif',
+        'image/svg+xml': '.svg'
+    };
+
+    function inferExtFromMime(mime) {
+        if (!mime) {
+            return '';
+        }
+        var key = String(mime).split(';')[0].trim().toLowerCase();
+        return MIME_EXT_MAP[key] || '';
+    }
+
+    /**
+     * 为剪贴板无后缀截图（如 blob / image）按 MIME 自动补齐扩展名，
+     * 同时兼容 Vditor 4.0.1 内置 validateFile 的后缀比对与图片语法插入。
+     */
+    function normalizeExtensionlessFiles(files) {
+        if (!files || !files.length) {
+            return files;
+        }
+        var normalized = [];
+        for (var i = 0; i < files.length; i++) {
+            var file = files[i];
+            if (!file) {
+                continue;
+            }
+            var rawName = String(file.name || '');
+            var dotIdx = rawName.lastIndexOf('.');
+            var hasExt = dotIdx > 0 && dotIdx < rawName.length - 1;
+            var inferredExt = hasExt ? '' : inferExtFromMime(file.type);
+
+            if (!hasExt && inferredExt && typeof window.File === 'function') {
+                try {
+                    var base = rawName.replace(/\.+$/, '') || 'image';
+                    file = new window.File([file], base + inferredExt, {
+                        type: file.type || '',
+                        lastModified: file.lastModified || Date.now()
+                    });
+                } catch (e) {
+                    // 兼容不支持 File 构造函数的环境
+                }
+            }
+            normalized.push(file);
+        }
+        return normalized;
+    }
+
     function notifyError(vditor, message) {
         var escaped = escapeHtml(String(message || ''));
         if (vditor && typeof vditor.tip === 'function') {
@@ -102,6 +160,36 @@
         if (window.Dcat && typeof window.Dcat.error === 'function') {
             // Dcat.error 基于 Toastr（默认 escapeHtml: false），传入转义后文本防止 DOM XSS
             window.Dcat.error(escaped);
+        }
+    }
+
+    function notifyWarning(vditor, message) {
+        var escaped = escapeHtml(String(message || ''));
+        if (vditor && typeof vditor.tip === 'function') {
+            vditor.tip(escaped, 4000);
+        }
+        if (window.Dcat && typeof window.Dcat.warning === 'function') {
+            window.Dcat.warning(escaped);
+        } else if (window.Dcat && typeof window.Dcat.error === 'function') {
+            window.Dcat.error(escaped);
+        }
+    }
+
+    function isEditorUploading(entry) {
+        if (!entry || !entry.vditor || entry.destroyed) {
+            return false;
+        }
+        try {
+            if (typeof entry.vditor.isUploading === 'function') {
+                return Boolean(entry.vditor.isUploading());
+            }
+            return Boolean(
+                entry.vditor.vditor
+                && entry.vditor.vditor.upload
+                && entry.vditor.vditor.upload.isUploading
+            );
+        } catch (e) {
+            return false;
         }
     }
 
@@ -165,12 +253,14 @@
 
             if (acceptList.length > 0) {
                 var dotIndex = rawName.lastIndexOf('.');
-                var fileExt = dotIndex >= 0 ? rawName.slice(dotIndex).toLowerCase() : '';
+                var fileExt = (dotIndex > 0 && dotIndex < rawName.length - 1)
+                    ? rawName.slice(dotIndex).toLowerCase()
+                    : inferExtFromMime(file.type);
                 var fileTypeGroup = String(file.type || '').split('/')[0].toLowerCase();
 
                 var matched = acceptList.some(function (rule) {
                     if (rule.indexOf('.') === 0) {
-                        return fileExt === rule;
+                        return fileExt !== '' && fileExt === rule;
                     }
                     return fileTypeGroup !== '' && fileTypeGroup === rule.split('/')[0];
                 });
@@ -332,6 +422,10 @@
 
         if (window.jQuery && entry.form && entry.onPreSerialize) {
             window.jQuery(entry.form).off('form-pre-serialize.dcatVditor', entry.onPreSerialize);
+        }
+
+        if (window.jQuery && entry.form && entry.onSubmitValidate) {
+            window.jQuery(entry.form).off('form-submit-validate.dcatVditor', entry.onSubmitValidate);
         }
 
         if (window.jQuery && entry.modalEl && entry.onModalShown) {
@@ -500,12 +594,29 @@
             destroyed: false,
             onSubmitCapture: null,
             onPreSerialize: null,
+            onSubmitValidate: null,
             onModalShown: null
         };
 
-        // 注入安全的同源动态上传请求头、客户端文件名 XSS 前置拦截、中文友好文件名与统一错误提示
-        if (options.upload && options.upload.url) {
-            var sameOrigin = isSameOriginUrl(options.upload.url);
+        function syncToTextarea(val) {
+            if (typeof val === 'string') {
+                textareaEl.value = val;
+                return;
+            }
+            if (entry.ready && !entry.destroyed && entry.vditor && typeof entry.vditor.getValue === 'function') {
+                try {
+                    textareaEl.value = entry.vditor.getValue();
+                } catch (e) {
+                    // 忽略异常
+                }
+            }
+        }
+
+        // 注入安全的同源动态上传请求头、无后缀截图补全、客户端文件名 XSS 前置拦截、外链转存同步与统一错误提示
+        if (options.upload && (options.upload.url || options.upload.linkToImgUrl)) {
+            var uploadSameOrigin = !options.upload.url || isSameOriginUrl(options.upload.url);
+            var linkToImgSameOrigin = !options.upload.linkToImgUrl || isSameOriginUrl(options.upload.linkToImgUrl);
+            var sameOrigin = uploadSameOrigin && linkToImgSameOrigin;
             var baseHeaders = cloneOptions(options.upload.headers || {});
             var userSetHeaders = options.upload.setHeaders;
 
@@ -536,6 +647,15 @@
                 options.upload.filename = sanitizeClientFilename;
             }
 
+            var userFileHook = options.upload.file;
+            options.upload.file = function (files) {
+                var normalizedFiles = normalizeExtensionlessFiles(files);
+                if (typeof userFileHook === 'function') {
+                    return userFileHook(normalizedFiles);
+                }
+                return normalizedFiles;
+            };
+
             var userValidate = options.upload.validate;
             var uploadOptsSnapshot = options.upload;
             options.upload.validate = function (files) {
@@ -549,6 +669,14 @@
                 return true;
             };
 
+            var userLinkToImgCallback = options.upload.linkToImgCallback;
+            options.upload.linkToImgCallback = function (responseText) {
+                syncToTextarea();
+                if (typeof userLinkToImgCallback === 'function') {
+                    userLinkToImgCallback(responseText);
+                }
+            };
+
             var userError = options.upload.error;
             options.upload.error = function (responseText) {
                 var msg = parseUploadErrorMessage(responseText, i18n);
@@ -557,20 +685,6 @@
                     userError(responseText);
                 }
             };
-        }
-
-        function syncToTextarea(val) {
-            if (typeof val === 'string') {
-                textareaEl.value = val;
-                return;
-            }
-            if (entry.ready && !entry.destroyed && entry.vditor && typeof entry.vditor.getValue === 'function') {
-                try {
-                    textareaEl.value = entry.vditor.getValue();
-                } catch (e) {
-                    // 忽略异常
-                }
-            }
         }
 
         var userInput = options.input;
@@ -624,10 +738,21 @@
         wrapperEl._dcatVditor = entry.vditor;
         applyReadyState();
 
-        // 1) 原生 submit 捕获监听 + 2) jquery.form ajaxSubmit 的 form-pre-serialize 监听
-        // 确保普通表单、DialogForm、Dcat.Form 在 800ms undoDelay 窗口内提交也不会丢失内容
+        // 1) 原生 submit 捕获监听 + 2) jquery.form ajaxSubmit 的 form-pre-serialize & form-submit-validate 监听
+        // 确保普通表单、DialogForm、Dcat.Form 在 800ms undoDelay 窗口内提交不丢内容，且上传中阻止误提交
+        var uploadingWaitMsg = i18n.uploadingWait || 'Files are still uploading, please wait before submitting.';
         if (entry.form) {
-            entry.onSubmitCapture = function () {
+            entry.onSubmitCapture = function (event) {
+                if (isEditorUploading(entry)) {
+                    if (event && typeof event.preventDefault === 'function') {
+                        event.preventDefault();
+                    }
+                    if (event && typeof event.stopImmediatePropagation === 'function') {
+                        event.stopImmediatePropagation();
+                    }
+                    notifyWarning(entry.vditor, uploadingWaitMsg);
+                    return false;
+                }
                 syncToTextarea();
             };
             entry.form.addEventListener('submit', entry.onSubmitCapture, true);
@@ -637,6 +762,18 @@
                     syncToTextarea();
                 };
                 window.jQuery(entry.form).on('form-pre-serialize.dcatVditor', entry.onPreSerialize);
+
+                entry.onSubmitValidate = function (event, formData, $form, formOptions, veto) {
+                    if (isEditorUploading(entry)) {
+                        if (veto && typeof veto === 'object') {
+                            veto.veto = true;
+                        }
+                        notifyWarning(entry.vditor, uploadingWaitMsg);
+                        return false;
+                    }
+                    syncToTextarea();
+                };
+                window.jQuery(entry.form).on('form-submit-validate.dcatVditor', entry.onSubmitValidate);
             }
         }
 
@@ -724,9 +861,11 @@
         },
         _internal: {
             sanitizeClientFilename: sanitizeClientFilename,
+            normalizeExtensionlessFiles: normalizeExtensionlessFiles,
             parseUploadErrorMessage: parseUploadErrorMessage,
             validateUploadFilesClient: validateUploadFilesClient,
             isSameOriginUrl: isSameOriginUrl,
+            isEditorUploading: isEditorUploading,
             isDarkMode: isDarkMode,
             escapeHtml: escapeHtml
         }

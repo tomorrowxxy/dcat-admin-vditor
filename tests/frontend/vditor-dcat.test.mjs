@@ -156,11 +156,11 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
                 }
                 return this;
             },
-            trigger(eventName, eventObj) {
+            trigger(eventName, eventObj = {}, ...args) {
                 const trig = parseEvent(eventName);
                 for (const item of entries.slice()) {
                     if (matchesEvent(item.parsed, trig)) {
-                        item.fn(eventObj || {});
+                        item.fn(eventObj || {}, ...args);
                     }
                 }
             },
@@ -170,12 +170,14 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     const createdEditors = [];
     const previewCalls = [];
     const dcatErrors = [];
+    const dcatWarnings = [];
 
     class MockVditor {
         constructor(el, options) {
             this.el = el;
             this.options = options;
             this._value = options.value || '';
+            this._uploading = false;
             this.isDisabled = false;
             this.isDestroyed = false;
             this.destroyCalled = 0;
@@ -185,6 +187,9 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
             if (!asyncAfter && typeof options.after === 'function') {
                 options.after();
             }
+        }
+        isUploading() {
+            return this._uploading;
         }
         getValue() {
             return this._value;
@@ -215,11 +220,21 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
         document,
         jQuery,
         URL,
+        File: class MockFile {
+            constructor(parts, name, opts = {}) {
+                this.parts = parts;
+                this.name = name;
+                this.type = opts.type || '';
+                this.lastModified = opts.lastModified || 0;
+                this.size = (parts && parts[0] && parts[0].size) || 128;
+            }
+        },
         Vditor: MockVditor,
         Dcat: {
             token: dcatToken,
             config: { dark_mode: darkMode },
             error: (msg) => dcatErrors.push(msg),
+            warning: (msg) => dcatWarnings.push(msg),
         },
         location: {
             href: 'https://admin.example.com/admin/articles/1/edit',
@@ -247,6 +262,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
         createdEditors,
         previewCalls,
         dcatErrors,
+        dcatWarnings,
         getResizeCount: () => resizeCount,
     };
 }
@@ -267,6 +283,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     env.body.appendChild(form);
 
     let customInputCalled = 0;
+    let customLinkToImgCbCalled = 0;
     const instance = env.window.DcatVditor.mount(wrapper, {
         themeMode: 'auto',
         readOnly: false,
@@ -276,6 +293,8 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
             input: () => { customInputCalled++; },
             upload: {
                 url: '/admin/dcat-vditor/upload',
+                linkToImgUrl: '/admin/custom/fetch-img',
+                linkToImgCallback: () => { customLinkToImgCbCalled++; },
                 max: 1024,
                 accept: '.png,.jpg',
             },
@@ -285,6 +304,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
             sessionExpired: '会话已过期',
             fileTooLarge: '文件过大',
             fileTypeNotAllowed: '不支持的类型',
+            uploadingWait: '文件正在上传中，请稍候再提交。',
         },
     });
 
@@ -296,6 +316,36 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     env.window.Dcat.token = 'token-v2';
     assert.equal(instance.options.upload.setHeaders()['X-CSRF-TOKEN'], 'token-v2');
     assert.equal(instance.options.upload.setHeaders()['X-Requested-With'], 'XMLHttpRequest');
+
+    // 剪贴板无后缀截图自动补齐扩展名并通过校验
+    const normalizedPasted = instance.options.upload.file([{ name: 'blob', type: 'image/png', size: 128 }]);
+    assert.equal(normalizedPasted[0].name, 'blob.png');
+    assert.equal(instance.options.upload.validate(normalizedPasted), true);
+    // 即使直接传无后缀 blob 给 validate，也按 MIME 匹配 acceptList 放行
+    assert.equal(instance.options.upload.validate([{ name: 'image', type: 'image/jpeg', size: 100 }]), true);
+
+    // 外链图片转存完成后自动 syncToTextarea 并触发自定义回调
+    instance.setValue('![外链已转存](https://cos.example.com/a.png)');
+    instance.options.upload.linkToImgCallback('{"code":0}');
+    assert.equal(textarea.value, '![外链已转存](https://cos.example.com/a.png)');
+    assert.equal(customLinkToImgCbCalled, 1);
+
+    // 上传进行中拦截原生 submit 与 jquery.form ajaxSubmit
+    instance._uploading = true;
+    let prevented = false;
+    let stopped = false;
+    form.dispatch('submit', {
+        preventDefault: () => { prevented = true; },
+        stopImmediatePropagation: () => { stopped = true; },
+    }, true);
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(env.dcatWarnings.at(-1), '文件正在上传中，请稍候再提交。');
+
+    const veto = { veto: false };
+    env.window.jQuery(form).trigger('form-submit-validate', {}, [], form, {}, veto);
+    assert.equal(veto.veto, true);
+    instance._uploading = false;
 
     // 客户端上传前置校验阻止 Vditor 4.0.1 原始 File.name DOM XSS
     const xssErr = instance.options.upload.validate([{ name: '<img src=x onerror=alert(1)>.exe', size: 10, type: '' }]);
@@ -327,7 +377,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     assert.equal(instance.tips.at(-1), '&lt;img src=x onerror=alert(1)&gt;');
     assert.equal(env.dcatErrors.at(-1), '&lt;img src=x onerror=alert(1)&gt;');
 
-    // 跨源 uploadUrl 不应自动泄露 X-CSRF-TOKEN
+    // 跨源 uploadUrl 或跨源 linkToImgUrl 均不应自动泄露 X-CSRF-TOKEN
     const crossWrapper = env.createElement('div', 'dcat-vditor-field');
     crossWrapper.appendChild(env.createElement('div', 'dcat-vditor-container'));
     crossWrapper.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
@@ -336,6 +386,15 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
         options: { upload: { url: 'https://third-party.example.org/upload' } },
     });
     assert.equal(crossInstance.options.upload.setHeaders()['X-CSRF-TOKEN'], undefined);
+
+    const crossLinkWrapper = env.createElement('div', 'dcat-vditor-field');
+    crossLinkWrapper.appendChild(env.createElement('div', 'dcat-vditor-container'));
+    crossLinkWrapper.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
+    env.body.appendChild(crossLinkWrapper);
+    const crossLinkInstance = env.window.DcatVditor.mount(crossLinkWrapper, {
+        options: { upload: { url: '/admin/dcat-vditor/upload', linkToImgUrl: 'https://third-party.example.org/fetch' } },
+    });
+    assert.equal(crossLinkInstance.options.upload.setHeaders()['X-CSRF-TOKEN'], undefined);
 }
 
 // Test 2: Dark mode live switching, cache.id auto-generation, readOnly removes upload

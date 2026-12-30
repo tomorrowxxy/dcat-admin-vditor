@@ -127,6 +127,32 @@ class FileValidator
     ];
 
     /**
+     * 无扩展名粘贴文件按真实 MIME 反推安全扩展名的映射表。
+     *
+     * @var array
+     */
+    const MIME_TO_DEFAULT_EXTENSION = [
+        'image/jpeg'      => 'jpg',
+        'image/pjpeg'     => 'jpg',
+        'image/png'       => 'png',
+        'image/gif'       => 'gif',
+        'image/webp'      => 'webp',
+        'image/bmp'       => 'bmp',
+        'image/x-ms-bmp'  => 'bmp',
+        'image/x-windows-bmp' => 'bmp',
+        'image/x-icon'    => 'ico',
+        'image/vnd.microsoft.icon' => 'ico',
+        'image/avif'      => 'avif',
+        'image/svg+xml'   => 'svg',
+        'image/svg'       => 'svg',
+        'application/pdf' => 'pdf',
+        'audio/mpeg'      => 'mp3',
+        'audio/wav'       => 'wav',
+        'video/mp4'       => 'mp4',
+        'video/webm'      => 'webm',
+    ];
+
+    /**
      * 净化并校验上传子目录，防止目录穿越、换行符注入与非法路径字符。
      *
      * @param  string|null  $directory
@@ -244,17 +270,6 @@ class FileValidator
             throw new InvalidArgumentException("File exceeds maximum allowed size ({$maxMb}MB).");
         }
 
-        $allowedExtensions = self::normalizeAllowedExtensions($allowedExtensions);
-        $clientExt = strtolower(trim((string) $file->getClientOriginalExtension()));
-
-        if ($clientExt === '' || ! preg_match('/^[a-z0-9]{1,20}\z/', $clientExt) || in_array($clientExt, self::DANGEROUS_EXTENSIONS, true)) {
-            throw new InvalidArgumentException('File type is not allowed.');
-        }
-
-        if (! in_array($clientExt, $allowedExtensions, true)) {
-            throw new InvalidArgumentException("File extension [.{$clientExt}] is not allowed.");
-        }
-
         $realPath = $file->getRealPath();
         if (! $realPath || ! is_file($realPath)) {
             throw new InvalidArgumentException('Uploaded temporary file cannot be read.');
@@ -263,6 +278,22 @@ class FileValidator
         $mime = strtolower((string) $file->getMimeType());
         if ($mime === '' || in_array($mime, self::DANGEROUS_MIMES, true)) {
             throw new InvalidArgumentException('Detected dangerous or unsupported file MIME type.');
+        }
+
+        $allowedExtensions = self::normalizeAllowedExtensions($allowedExtensions);
+        $clientExt = strtolower(trim((string) $file->getClientOriginalExtension()));
+
+        // 兼容剪贴板无后缀截图（如 blob / image）：基于真实魔数 MIME 反推安全扩展名
+        if ($clientExt === '') {
+            $clientExt = self::inferExtensionFromMime($mime, $file);
+        }
+
+        if ($clientExt === '' || ! preg_match('/^[a-z0-9]{1,20}\z/', $clientExt) || in_array($clientExt, self::DANGEROUS_EXTENSIONS, true)) {
+            throw new InvalidArgumentException('File type is not allowed.');
+        }
+
+        if (! in_array($clientExt, $allowedExtensions, true)) {
+            throw new InvalidArgumentException("File extension [.{$clientExt}] is not allowed.");
         }
 
         if (isset(self::EXTENSION_MIME_MAP[$clientExt])) {
@@ -294,6 +325,31 @@ class FileValidator
             'extension' => $clientExt,
             'mime'      => $mime,
         ];
+    }
+
+    /**
+     * 基于真实 MIME 类型（优先安全映射表，再回退 guessExtension）推断无后缀文件的扩展名。
+     *
+     * @param  string  $mime
+     * @param  UploadedFile  $file
+     * @return string
+     */
+    protected static function inferExtensionFromMime(string $mime, UploadedFile $file): string
+    {
+        if (isset(self::MIME_TO_DEFAULT_EXTENSION[$mime])) {
+            return self::MIME_TO_DEFAULT_EXTENSION[$mime];
+        }
+
+        if (method_exists($file, 'guessExtension')) {
+            $guessed = strtolower(trim((string) $file->guessExtension()));
+            if ($guessed === 'jpeg') {
+                return 'jpg';
+            }
+
+            return $guessed;
+        }
+
+        return '';
     }
 
     /**

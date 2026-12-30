@@ -171,6 +171,23 @@ class UploadControllerTest extends TestCase
         $this->assertCount(1, $this->storedFiles['oss']);
     }
 
+    public function testExtensionlessPastedBlobUploadsWithInferredPngExtension(): void
+    {
+        $request = $this->makeUploadRequest([
+            '_vditor_payload' => $this->signPayload(),
+        ], [
+            'file' => [$this->makeUploadedFile($this->pngBytes(), 'blob', 'image/png')],
+        ]);
+
+        $response = (new UploadController())->upload($request);
+        $this->assertSame(200, $response->getStatusCode());
+        $data = $response->getData(true);
+
+        $this->assertSame(0, $data['code']);
+        $this->assertArrayHasKey('blob.png', $data['data']['succMap']);
+        $this->assertStringEndsWith('.png', $data['data']['succMap']['blob.png']);
+    }
+
     public function testDuplicateFilenamesInSingleBatchAreDeduplicated(): void
     {
         $request = $this->makeUploadRequest([

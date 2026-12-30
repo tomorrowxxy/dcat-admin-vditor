@@ -99,6 +99,11 @@ class Vditor extends Field
     protected $customUploadUrl;
 
     /**
+     * @var string|null
+     */
+    protected $customLinkToImgUrl;
+
+    /**
      * @var bool|null
      */
     protected $uploadEnabled;
@@ -279,6 +284,20 @@ class Vditor extends Field
     public function imageUrl(string $url)
     {
         return $this->uploadUrl($url);
+    }
+
+    /**
+     * 配置粘贴外链图片自动转存接口（Vditor options.upload.linkToImgUrl）。
+     * 站内路径会自动转为以 / 开头的相对路径，避免反代 HTTPS 协议不一致导致 CSRF 丢失。
+     *
+     * @param  string  $url
+     * @return $this
+     */
+    public function linkToImgUrl(string $url)
+    {
+        $this->customLinkToImgUrl = $url;
+
+        return $this;
     }
 
     /**
@@ -517,7 +536,7 @@ class Vditor extends Field
                 'position' => 'left',
             ],
             'fullscreen' => [
-                'index' => 99999,
+                'index' => 99999999,
             ],
             'preview' => [
                 'markdown' => [
@@ -627,6 +646,7 @@ class Vditor extends Field
                 'uploadSignatureErr' => $this->extTrans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
                 'fileTooLarge'       => $this->extTrans('file_too_large', 'File is too large.'),
                 'fileTypeNotAllowed' => $this->extTrans('file_type_not_allowed', 'File type is not allowed.'),
+                'uploadingWait'      => $this->extTrans('uploading_wait', 'Files are still uploading, please wait before submitting.'),
             ],
         ];
 
@@ -708,10 +728,16 @@ class Vditor extends Field
 
         $useBuiltinUrl = $this->customUploadUrl === null;
         $url = $useBuiltinUrl
-            ? (function_exists('admin_url') ? admin_url('dcat-vditor/upload') : '/admin/dcat-vditor/upload')
-            : (function_exists('admin_url') ? admin_url($this->customUploadUrl) : $this->customUploadUrl);
+            ? $this->resolveEndpointUrl('dcat-vditor/upload')
+            : $this->resolveEndpointUrl($this->customUploadUrl);
 
-        $isExternalUrl = ! $useBuiltinUrl && (bool) preg_match('#^https?://#i', (string) $this->customUploadUrl);
+        $linkToImgUrl = '';
+        if ($this->customLinkToImgUrl !== null && trim($this->customLinkToImgUrl) !== '') {
+            $linkToImgUrl = $this->resolveEndpointUrl($this->customLinkToImgUrl);
+        }
+
+        $isExternalUrl = ! $useBuiltinUrl && (bool) preg_match('#^https?://#i', $url);
+        $isExternalLinkToImg = $linkToImgUrl !== '' && (bool) preg_match('#^https?://#i', $linkToImgUrl);
 
         $upload = [
             'url'             => $url,
@@ -719,8 +745,9 @@ class Vditor extends Field
             'multiple'        => true,
             'max'             => $maxSizeBytes,
             'accept'          => FileValidator::toAcceptString($allowedExtensions),
-            'withCredentials' => ! $isExternalUrl,
+            'withCredentials' => ! $isExternalUrl && ! $isExternalLinkToImg,
             'extraData'       => [],
+            'linkToImgUrl'    => $linkToImgUrl,
         ];
 
         $builtinToken = null;
@@ -763,14 +790,46 @@ class Vditor extends Field
             $upload['extraData']['_vditor_payload'] = $builtinToken;
         }
 
-        // 默认不启用 linkToImgUrl，防止无意暴露 SSRF 风险（仅在字段代码显式配置时保留）
-        if (! isset($upload['linkToImgUrl'])) {
+        // 若通过链式方法显式配置了 linkToImgUrl，保留其规范化后的值；否则默认保持空串防 SSRF
+        if ($linkToImgUrl !== '') {
+            $upload['linkToImgUrl'] = $linkToImgUrl;
+        } elseif (! isset($upload['linkToImgUrl'])) {
             $upload['linkToImgUrl'] = '';
         }
 
         $options['upload'] = $upload;
 
         return $options;
+    }
+
+    /**
+     * 解析接口路径：站内路径优先生成以 / 开头的相对路径，避免反代 HTTPS 终止后输出 http:// 导致 Mixed Content 与 CSRF 丢失。
+     *
+     * @param  string  $path
+     * @return string
+     */
+    protected function resolveEndpointUrl(string $path): string
+    {
+        $path = trim($path);
+        if ($path === '') {
+            return '';
+        }
+
+        if (preg_match('#^https?://#i', $path)) {
+            return $path;
+        }
+
+        if (strpos($path, '/') === 0 && strpos($path, '//') !== 0) {
+            return $path;
+        }
+
+        if (function_exists('admin_base_path')) {
+            return '/'.ltrim((string) admin_base_path($path), '/');
+        }
+
+        $prefix = trim((string) $this->appConfig('admin.route.prefix', 'admin'), '/');
+
+        return '/'.ltrim(($prefix !== '' ? $prefix.'/' : '').ltrim($path, '/'), '/');
     }
 
     /**

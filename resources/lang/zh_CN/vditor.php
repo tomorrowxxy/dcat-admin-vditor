@@ -37,6 +37,7 @@ return [
     'invalid_upload_directory' => '上传目录仅允许字母、数字、下划线、短横线和斜杠，且禁止包含目录穿越。',
     'invalid_extra_options'    => '附加 Vditor 配置必须是合法的 JSON 对象。',
     'file_type_not_allowed'    => '不支持上传该文件类型。',
+    'uploading_wait'           => '文件正在上传中，请稍候再提交。',
     'upload_no_file'           => '未检测到上传文件。',
     'upload_too_many_files'    => '单次上传文件数量超过上限。',
     'upload_invalid_disk'      => '无效的存储磁盘配置。',
