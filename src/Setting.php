@@ -28,6 +28,15 @@ class Setting extends Form
             ->default('ir')
             ->required();
 
+        $this->select('preview_device', $this->trans('vditor.preview_device'))
+            ->options([
+                'desktop' => $this->trans('vditor.preview_device_desktop'),
+                'tablet'  => $this->trans('vditor.preview_device_tablet'),
+                'mobile'  => $this->trans('vditor.preview_device_mobile'),
+            ])
+            ->default('desktop')
+            ->required();
+
         $this->select('theme', $this->trans('vditor.theme'))
             ->options([
                 'auto'    => $this->trans('vditor.theme_auto'),
@@ -163,6 +172,11 @@ class Setting extends Form
         $rawHeight = $input['height'] ?? '';
         $height = ($rawHeight === '' || $rawHeight === null) ? 460 : (int) $rawHeight;
         $input['height'] = max(180, min(2000, $height));
+
+        $previewDevice = trim((string) ($input['preview_device'] ?? 'desktop'));
+        $input['preview_device'] = in_array($previewDevice, ['desktop', 'tablet', 'mobile'], true)
+            ? $previewDevice
+            : 'desktop';
 
         $rawMaxSize = $input['upload_max_size'] ?? '';
         $maxSize = ($rawMaxSize === '' || $rawMaxSize === null) ? 10 : (int) $rawMaxSize;

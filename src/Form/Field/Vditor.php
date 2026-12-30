@@ -104,6 +104,21 @@ class Vditor extends Field
     protected $customLinkToImgUrl;
 
     /**
+     * @var bool
+     */
+    protected $builtinLinkToImg = false;
+
+    /**
+     * @var string|null
+     */
+    protected $previewDevice;
+
+    /**
+     * @var string|null
+     */
+    protected $explicitContentTheme;
+
+    /**
      * @var bool|null
      */
     protected $uploadEnabled;
@@ -195,6 +210,53 @@ class Vditor extends Field
     {
         if (in_array($theme, ['auto', 'classic', 'dark'], true)) {
             $this->themeMode = $theme;
+        }
+
+        return $this;
+    }
+
+    /**
+     * 设置默认预览设备模式：desktop / tablet / mobile（对应 Vditor 预览栏设备切换按钮）。
+     *
+     * @param  string  $device
+     * @return $this
+     */
+    public function previewDevice(string $device)
+    {
+        if (in_array($device, ['desktop', 'tablet', 'mobile'], true)) {
+            $this->previewDevice = $device;
+        }
+
+        return $this;
+    }
+
+    /**
+     * 设置分屏预览模式：both（双屏）/ editor（仅编辑），常配合 ->mode('sv') 使用。
+     *
+     * @param  string  $mode
+     * @return $this
+     */
+    public function previewMode(string $mode)
+    {
+        if (in_array($mode, ['both', 'editor'], true)) {
+            $this->options(['preview' => ['mode' => $mode]]);
+        }
+
+        return $this;
+    }
+
+    /**
+     * 显式指定内容主题：light / dark / wechat / ant-design。
+     * 当 theme 为 auto 且显式调用本方法时，自动暗黑切换会尊重此显式内容主题。
+     *
+     * @param  string  $theme
+     * @return $this
+     */
+    public function contentTheme(string $theme)
+    {
+        if (in_array($theme, ['light', 'dark', 'wechat', 'ant-design'], true)) {
+            $this->explicitContentTheme = $theme;
+            $this->options(['preview' => ['theme' => ['current' => $theme]]]);
         }
 
         return $this;
@@ -296,6 +358,24 @@ class Vditor extends Field
     public function linkToImgUrl(string $url)
     {
         $this->customLinkToImgUrl = $url;
+        $this->builtinLinkToImg = false;
+
+        return $this;
+    }
+
+    /**
+     * 开启扩展内置的外链图片 / Base64 图片安全转存接口（POST dcat-vditor/fetch-image）。
+     * 默认关闭，仅显式调用开启；复用当前字段的 disk、directory、maxFileSize、allowedExtensions 与 HMAC 验签。
+     *
+     * @param  bool  $enable
+     * @return $this
+     */
+    public function enableLinkToImg(bool $enable = true)
+    {
+        $this->builtinLinkToImg = $enable;
+        if ($enable) {
+            $this->customLinkToImgUrl = null;
+        }
 
         return $this;
     }
@@ -548,7 +628,7 @@ class Vditor extends Field
                     'style'  => $themeMode === 'dark' ? 'github-dark' : 'github',
                 ],
                 'theme' => [
-                    'current' => $themeMode === 'dark' ? 'dark' : 'light',
+                    'current' => $this->explicitContentTheme ?: ($themeMode === 'dark' ? 'dark' : 'light'),
                 ],
             ],
             'hint' => [],
@@ -636,17 +716,20 @@ class Vditor extends Field
 
         $themeMode = $this->resolveThemeMode();
         $vditorConfig = [
-            'options'   => $this->buildVditorOptions(),
-            'themeMode' => $themeMode,
-            'readOnly'  => $isReadonly,
-            'disabled'  => $isDisabled,
-            'i18n'      => [
+            'options'              => $this->buildVditorOptions(),
+            'themeMode'            => $themeMode,
+            'previewDevice'        => $this->resolvePreviewDevice(),
+            'explicitContentTheme' => $this->explicitContentTheme,
+            'readOnly'             => $isReadonly,
+            'disabled'             => $isDisabled,
+            'i18n'                 => [
                 'uploadError'        => $this->extTrans('upload_error', 'Upload failed'),
                 'sessionExpired'     => $this->extTrans('session_expired', 'Session expired, please refresh the page and try again.'),
                 'uploadSignatureErr' => $this->extTrans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
                 'fileTooLarge'       => $this->extTrans('file_too_large', 'File is too large.'),
                 'fileTypeNotAllowed' => $this->extTrans('file_type_not_allowed', 'File type is not allowed.'),
                 'uploadingWait'      => $this->extTrans('uploading_wait', 'Files are still uploading, please wait before submitting.'),
+                'linkToImgFailed'    => $this->extTrans('fetch_image_failed', 'Failed to fetch remote image.'),
             ],
         ];
 
@@ -732,8 +815,12 @@ class Vditor extends Field
             : $this->resolveEndpointUrl($this->customUploadUrl);
 
         $linkToImgUrl = '';
+        $useBuiltinLinkToImg = false;
         if ($this->customLinkToImgUrl !== null && trim($this->customLinkToImgUrl) !== '') {
             $linkToImgUrl = $this->resolveEndpointUrl($this->customLinkToImgUrl);
+        } elseif ($this->builtinLinkToImg) {
+            $linkToImgUrl = $this->resolveEndpointUrl('dcat-vditor/fetch-image');
+            $useBuiltinLinkToImg = true;
         }
 
         $isExternalUrl = ! $useBuiltinUrl && (bool) preg_match('#^https?://#i', $url);
@@ -751,7 +838,7 @@ class Vditor extends Field
         ];
 
         $builtinToken = null;
-        if ($useBuiltinUrl) {
+        if ($useBuiltinUrl || $useBuiltinLinkToImg) {
             $disk = $this->disk !== null && $this->disk !== ''
                 ? $this->disk
                 : (trim((string) $this->setting('upload_disk', '')) ?: (string) $this->appConfig('admin.upload.disk', 'admin'));
@@ -763,12 +850,13 @@ class Vditor extends Field
             $dir = FileValidator::sanitizeDirectory($dir);
 
             $payloadData = [
-                'disk'       => $disk,
-                'dir'        => $dir,
-                'max_size'   => $maxSizeBytes,
-                'extensions' => $allowedExtensions,
-                'guard'      => (string) $this->appConfig('admin.auth.guard', 'admin'),
-                'prefix'     => trim((string) $this->appConfig('admin.route.prefix', 'admin'), '/'),
+                'disk'        => $disk,
+                'dir'         => $dir,
+                'max_size'    => $maxSizeBytes,
+                'extensions'  => $allowedExtensions,
+                'guard'       => (string) $this->appConfig('admin.auth.guard', 'admin'),
+                'prefix'      => trim((string) $this->appConfig('admin.route.prefix', 'admin'), '/'),
+                'link_to_img' => $useBuiltinLinkToImg,
             ];
 
             $uid = UploadController::resolveCurrentUserId();
@@ -785,12 +873,14 @@ class Vditor extends Field
         }
 
         // 使用内置接口时，确保签名载荷与地址不被意外覆写
-        if ($useBuiltinUrl && $builtinToken !== null) {
-            $upload['url'] = $url;
+        if ($builtinToken !== null) {
+            if ($useBuiltinUrl) {
+                $upload['url'] = $url;
+            }
             $upload['extraData']['_vditor_payload'] = $builtinToken;
         }
 
-        // 若通过链式方法显式配置了 linkToImgUrl，保留其规范化后的值；否则默认保持空串防 SSRF
+        // 若通过链式方法显式配置了 linkToImgUrl 或开启内置转存，保留其规范化后的值；否则默认保持空串防 SSRF
         if ($linkToImgUrl !== '') {
             $upload['linkToImgUrl'] = $linkToImgUrl;
         } elseif (! isset($upload['linkToImgUrl'])) {
@@ -932,6 +1022,20 @@ class Vditor extends Field
         $mode = (string) $this->setting('theme', 'auto');
 
         return in_array($mode, ['auto', 'classic', 'dark'], true) ? $mode : 'auto';
+    }
+
+    /**
+     * @return string
+     */
+    protected function resolvePreviewDevice(): string
+    {
+        if ($this->previewDevice !== null) {
+            return $this->previewDevice;
+        }
+
+        $device = (string) $this->setting('preview_device', 'desktop');
+
+        return in_array($device, ['desktop', 'tablet', 'mobile'], true) ? $device : 'desktop';
     }
 
     /**

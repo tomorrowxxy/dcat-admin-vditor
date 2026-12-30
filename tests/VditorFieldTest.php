@@ -276,4 +276,27 @@ class VditorFieldTest extends TestCase
         $this->assertSame('https://img-proxy.example.org/fetch', $extOpts['upload']['linkToImgUrl']);
         $this->assertFalse($extOpts['upload']['withCredentials']);
     }
+
+    public function testPreviewDevicePreviewModeContentThemeAndEnableLinkToImg(): void
+    {
+        $field = new Vditor('content', ['文章内容']);
+        $field->mode('sv')
+            ->previewMode('both')
+            ->previewDevice('mobile')
+            ->contentTheme('wechat')
+            ->enableLinkToImg();
+
+        $vars = $field->defaultVariables();
+        $config = json_decode($vars['vditorConfigJson'], true);
+
+        $this->assertSame('mobile', $config['previewDevice']);
+        $this->assertSame('wechat', $config['explicitContentTheme']);
+        $this->assertSame('both', $config['options']['preview']['mode']);
+        $this->assertSame('wechat', $config['options']['preview']['theme']['current']);
+        $this->assertSame('/admin/dcat-vditor/fetch-image', $config['options']['upload']['linkToImgUrl']);
+
+        $token = $config['options']['upload']['extraData']['_vditor_payload'] ?? '';
+        $verified = UploadPayload::verify($token, UploadPayload::resolveSecret($this->appKey));
+        $this->assertTrue($verified['link_to_img']);
+    }
 }

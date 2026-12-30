@@ -1,4 +1,4 @@
-<div class="dcat-vditor-preview" data-vditor-config="{{ $previewConfigJson }}">
+<div class="dcat-vditor-preview{{ ! empty($wrapperClass) ? ' '.$wrapperClass : '' }}" @if(! empty($wrapperStyle)) style="{{ $wrapperStyle }}" @endif data-vditor-config="{{ $previewConfigJson }}">
     <div class="dcat-vditor-preview-render vditor-reset"></div>
     <textarea class="dcat-vditor-preview-source d-none">{{ $value }}</textarea>
 </div>

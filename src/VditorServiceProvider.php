@@ -44,6 +44,7 @@ class VditorServiceProvider extends ServiceProvider
     protected $exceptRoutes = [
         'permission' => [
             'dcat-vditor/upload',
+            'dcat-vditor/fetch-image',
         ],
     ];
 

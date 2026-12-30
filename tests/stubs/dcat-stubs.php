@@ -150,12 +150,28 @@ namespace Illuminate\Http {
         {
             protected array $inputs = [];
             protected array $files = [];
+            protected array $headers = [];
+            protected string $content = '';
 
-            public static function create(string $uri, string $method = 'GET', array $parameters = [], array $cookies = [], array $files = []): self
-            {
+            public static function create(
+                string $uri,
+                string $method = 'GET',
+                array $parameters = [],
+                array $cookies = [],
+                array $files = [],
+                array $server = [],
+                ?string $content = null
+            ): self {
                 $instance = new self();
                 $instance->inputs = $parameters;
                 $instance->files = $files;
+                $instance->content = (string) ($content ?? '');
+                foreach ($server as $k => $v) {
+                    if (strpos($k, 'HTTP_') === 0) {
+                        $headerName = strtolower(str_replace('_', '-', substr($k, 5)));
+                        $instance->headers[$headerName] = (string) $v;
+                    }
+                }
 
                 return $instance;
             }
@@ -167,6 +183,21 @@ namespace Illuminate\Http {
                 }
 
                 return array_key_exists($key, $this->inputs) ? $this->inputs[$key] : $default;
+            }
+
+            public function header(?string $key = null, $default = null)
+            {
+                if ($key === null) {
+                    return $this->headers;
+                }
+                $normalized = strtolower($key);
+
+                return array_key_exists($normalized, $this->headers) ? $this->headers[$normalized] : $default;
+            }
+
+            public function getContent(): string
+            {
+                return $this->content;
             }
 
             public function file(?string $key = null, $default = null)
@@ -218,6 +249,15 @@ namespace Illuminate\Contracts\Filesystem {
     if (! interface_exists(Filesystem::class)) {
         interface Filesystem
         {
+        }
+    }
+}
+
+namespace Illuminate\Contracts\Support {
+    if (! interface_exists(Renderable::class)) {
+        interface Renderable
+        {
+            public function render();
         }
     }
 }

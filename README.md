@@ -65,8 +65,11 @@ $form->vditor('content', '文章内容');
 
 // 常用链式配置
 $form->vditor('content', '文章内容')
-    ->mode('ir')                              // 编辑模式：ir / wysiwyg / sv
+    ->mode('sv')                              // 编辑模式：ir / wysiwyg / sv
+    ->previewMode('both')                     // 分屏预览模式：both / editor
+    ->previewDevice('mobile')                 // 默认预览设备：desktop / tablet / mobile
     ->theme('auto')                           // 主题：auto(跟随Dcat暗黑模式) / classic / dark
+    ->contentTheme('wechat')                  // 内容主题：light / dark / wechat / ant-design
     ->height(520)                             // 高度（px 或 'auto'）
     ->minHeight(300)                          // 最小高度
     ->lang('zh_CN')                           // 语言：auto / zh_CN / zh_TW / en_US / ja_JP 等
@@ -74,6 +77,7 @@ $form->vditor('content', '文章内容')
     ->directory('articles/images')            // 上传目录（亦兼容 ->imageDirectory()）
     ->maxFileSize(5)                          // 单文件上限（MB）
     ->allowedExtensions(['jpg', 'jpeg', 'png', 'gif', 'webp']) // 允许扩展名
+    ->enableLinkToImg()                       // 开启内置外链/Base64 安全转存（默认关闭，需显式开启）
     ->outline(true, 'left')                   // 开启大纲
     ->counter(true, 10000, 'markdown')        // 开启字数统计
     ->inlineMath(true)                        // 行内数学公式（Vditor 4.0.1+）
@@ -113,7 +117,23 @@ $show->field('content', '文章内容')->vditor([
 ]);
 ```
 
-### 3. 在后台可视化配置全局默认值
+### 3. 在 Grid Modal 或任意页面使用 `VditorPreview` Widget
+
+```php
+use Dcat\Admin\Widgets\Modal;
+use Ugeek\DcatAdminVditor\Widgets\VditorPreview;
+
+$grid->column('preview', '预览')->display('查看')->modal(function ($modal) {
+    $modal->title($this->title);
+
+    return VditorPreview::make($this->content)
+        ->mobile(390)            // 移动端 390px 居中框（也支持 ->tablet() 或 ->width(640)）
+        ->contentTheme('wechat') // light / dark / wechat / ant-design
+        ->theme('auto');         // Modal 隐藏态默认自动懒渲染，弹窗打开时才渲染
+});
+```
+
+### 4. 在后台可视化配置全局默认值
 
 进入 Dcat Admin 后台 **「开发工具 -> 扩展」**，点击本扩展的 **「设置」** 按钮，可统一配置：
 

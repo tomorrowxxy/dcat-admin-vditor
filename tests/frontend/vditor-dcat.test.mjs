@@ -31,7 +31,11 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
             name: '',
             value: '',
             style: {},
+            clientWidth: 0,
             parentNode: null,
+            get parentElement() {
+                return el.parentNode;
+            },
             children,
             setAttribute: (k, v) => attrs.set(k, String(v)),
             getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
@@ -69,6 +73,16 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
                 return false;
             },
             querySelector(sel) {
+                const dataTypeMatch = sel.match(/button\[data-type="([^"]+)"\]/);
+                if (dataTypeMatch) {
+                    const targetType = dataTypeMatch[1];
+                    for (const c of children) {
+                        if (c.tagName === 'BUTTON' && c.getAttribute('data-type') === targetType) return c;
+                        const nested = c.querySelector(sel);
+                        if (nested) return nested;
+                    }
+                    return null;
+                }
                 const cls = sel.startsWith('.') ? sel.slice(1) : sel;
                 for (const c of children) {
                     if (c.classList.contains(cls)) return c;
@@ -499,4 +513,95 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     assert.equal(previewWrap2.classList.contains('dcat-vditor-preview--classic'), true);
 }
 
-console.log('All frontend tests passed (4/4 groups).');
+// Test 5: previewDevice delayed switch in modal, explicitContentTheme preservation, X-Vditor-Payload header, linkToImg failure warning, and lazy Modal VditorPreview
+{
+    const env = createMockEnv({ darkMode: false, dcatToken: 'token-v5' });
+    const modal = env.createElement('div', 'modal');
+    const wrapper = env.createElement('div', 'dcat-vditor-field');
+    const container = env.createElement('div', 'dcat-vditor-container');
+    const previewEl = env.createElement('div', 'vditor-preview');
+    previewEl.clientWidth = 0; // 模拟弹窗动画初始宽度为 0
+    const actionBar = env.createElement('div', 'vditor-preview__action');
+    const mobileBtn = env.createElement('button');
+    mobileBtn.setAttribute('data-type', 'mobile');
+    let mobileClicks = 0;
+    mobileBtn.click = () => { mobileClicks++; };
+    actionBar.appendChild(mobileBtn);
+    previewEl.appendChild(actionBar);
+    container.appendChild(previewEl);
+    container.clientWidth = 0;
+    wrapper.appendChild(container);
+    wrapper.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
+    modal.appendChild(wrapper);
+    env.body.appendChild(modal);
+
+    const ed = env.window.DcatVditor.mount(wrapper, {
+        themeMode: 'auto',
+        previewDevice: 'mobile',
+        explicitContentTheme: 'wechat',
+        options: {
+            upload: {
+                url: '/admin/dcat-vditor/upload',
+                linkToImgUrl: '/admin/dcat-vditor/fetch-image',
+                extraData: { _vditor_payload: 'signed-payload-123' },
+            },
+        },
+        i18n: { linkToImgFailed: '外链图片转存失败' },
+    });
+
+    // 宽度为 0 时不得提前点击设备按钮
+    assert.equal(mobileClicks, 0);
+    // 显式 contentTheme='wechat' 在初始及暗黑切换时都必须被尊重
+    assert.equal(ed.options.preview.theme.current, 'wechat');
+    env.body.classList.add('dark-mode');
+    env.window.jQuery(env.document).trigger('dark-mode.shown');
+    assert.equal(ed.themeCalls.at(-1).contentTheme, 'wechat');
+
+    // 同源 setHeaders 应自动携带 X-Vditor-Payload
+    assert.equal(ed.options.upload.setHeaders()['X-Vditor-Payload'], 'signed-payload-123');
+
+    // linkToImg 失败回调应提示清晰告警
+    ed.options.upload.linkToImgCallback(JSON.stringify({
+        code: 1,
+        msg: 'HTTP 403',
+        data: { originalURL: 'https://mmbiz.qpic.cn/test' },
+    }));
+    assert.equal(env.dcatWarnings.at(-1).includes('HTTP 403'), true);
+    assert.equal(env.dcatWarnings.at(-1).includes('https://mmbiz.qpic.cn/test'), true);
+
+    // Modal 完全展开且有宽度后，自动点击一次 mobile 按钮，后续再次触发不再重复点击
+    container.clientWidth = 800;
+    previewEl.clientWidth = 400;
+    env.window.jQuery(modal).trigger('shown.bs.modal');
+    assert.equal(mobileClicks, 1);
+    env.window.jQuery(modal).trigger('shown.bs.modal');
+    assert.equal(mobileClicks, 1);
+
+    // 隐藏 Modal 内的 VditorPreview 默认懒渲染，直到 shown.bs.modal 触发才渲染
+    const lazyModal = env.createElement('div', 'modal');
+    const lazyPreview = env.createElement('div', 'dcat-vditor-preview');
+    lazyPreview.setAttribute('data-vditor-config', JSON.stringify({
+        lazy: true,
+        themeMode: 'auto',
+        explicitContentTheme: 'wechat',
+        options: { cdn: '/vendor/vditor' },
+    }));
+    lazyPreview.appendChild(env.createElement('div', 'dcat-vditor-preview-render'));
+    const lazySrc = env.createElement('textarea', 'dcat-vditor-preview-source');
+    lazySrc.value = '# 懒渲染弹窗正文';
+    lazyPreview.appendChild(lazySrc);
+    lazyModal.appendChild(lazyPreview);
+    env.body.appendChild(lazyModal);
+
+    const beforeCount = env.previewCalls.length;
+    env.window.DcatVditor.preview(lazyPreview);
+    assert.equal(env.previewCalls.length, beforeCount); // 隐藏态不渲染
+
+    lazyModal.classList.add('show');
+    env.window.jQuery(lazyModal).trigger('shown.bs.modal');
+    assert.equal(env.previewCalls.length, beforeCount + 1);
+    assert.equal(env.previewCalls.at(-1).md, '# 懒渲染弹窗正文');
+    assert.equal(env.previewCalls.at(-1).opts.theme.current, 'wechat');
+}
+
+console.log('All frontend tests passed (5/5 groups).');

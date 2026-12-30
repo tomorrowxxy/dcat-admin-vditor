@@ -58,3 +58,20 @@ body.dark-mode .dcat-vditor-field .vditor {
 .dcat-vditor-preview.dcat-vditor-preview--classic .vditor-reset {
     color: #24292e;
 }
+
+/* 通用预览 Widget 居中定宽 / 移动端模拟框样式 */
+.dcat-vditor-preview.dcat-vditor-preview--framed {
+    margin-left: auto;
+    margin-right: auto;
+    padding: 0.75rem 1rem;
+}
+
+.dcat-vditor-preview.dcat-vditor-preview--mobile {
+    border: 1px solid #d9dee3;
+    border-radius: 0.75rem;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+}
+
+.dcat-vditor-preview.dcat-vditor-preview--mobile.dcat-vditor-preview--dark {
+    border-color: #3b4253;
+}

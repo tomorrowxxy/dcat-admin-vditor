@@ -317,15 +317,100 @@
         if (!entry || entry.themeMode !== 'auto' || !entry.ready || !entry.vditor || entry.destroyed) {
             return;
         }
+        var contentTheme = entry.explicitContentTheme || (dark ? 'dark' : 'light');
         try {
             entry.vditor.setTheme(
                 dark ? 'dark' : 'classic',
-                dark ? 'dark' : 'light',
+                contentTheme,
                 dark ? 'github-dark' : 'github',
                 resolveContentThemePath(entry.options)
             );
         } catch (e) {
             // 忽略实例已被卸载时的偶发异常
+        }
+    }
+
+    function isModalVisible(modalEl) {
+        if (!modalEl) {
+            return true;
+        }
+        if (modalEl.classList && modalEl.classList.contains('show')) {
+            return true;
+        }
+        if (modalEl.style && modalEl.style.display === 'block') {
+            return true;
+        }
+        return false;
+    }
+
+    function disconnectPreviewDeviceObserver(entry) {
+        if (entry && entry.previewObserver) {
+            try {
+                entry.previewObserver.disconnect();
+            } catch (e) {
+                // 忽略异常
+            }
+            entry.previewObserver = null;
+        }
+    }
+
+    /**
+     * 当配置了非 desktop 的 previewDevice 时，在 .vditor-preview 首次可见且有宽度时自动切换一次设备按钮，
+     * 避免弹窗展开动画期间 clientWidth === 0 导致 Vditor 回退为 auto。
+     */
+    function tryApplyPreviewDevice(entry) {
+        if (
+            !entry
+            || entry.destroyed
+            || !entry.ready
+            || entry.previewDeviceApplied
+            || !entry.previewDevice
+            || entry.previewDevice === 'desktop'
+            || !entry.container
+        ) {
+            return false;
+        }
+
+        var previewEl = entry.container.querySelector('.vditor-preview');
+        if (!previewEl || (previewEl.style && previewEl.style.display === 'none')) {
+            return false;
+        }
+
+        var previewWidth = typeof previewEl.clientWidth === 'number' ? previewEl.clientWidth : 0;
+        var parentWidth = (previewEl.parentElement && typeof previewEl.parentElement.clientWidth === 'number')
+            ? previewEl.parentElement.clientWidth
+            : previewWidth;
+        if (previewWidth <= 0 || parentWidth <= 0) {
+            return false;
+        }
+
+        var btn = entry.container.querySelector('.vditor-preview__action button[data-type="' + entry.previewDevice + '"]');
+        if (!btn || typeof btn.click !== 'function') {
+            return false;
+        }
+
+        entry.previewDeviceApplied = true;
+        disconnectPreviewDeviceObserver(entry);
+        btn.click();
+        return true;
+    }
+
+    function watchPreviewDevice(entry) {
+        if (!entry || !entry.previewDevice || entry.previewDevice === 'desktop' || entry.previewDeviceApplied) {
+            return;
+        }
+        if (tryApplyPreviewDevice(entry)) {
+            return;
+        }
+        if (typeof window.ResizeObserver === 'function' && entry.container) {
+            var previewEl = entry.container.querySelector('.vditor-preview');
+            if (previewEl) {
+                disconnectPreviewDeviceObserver(entry);
+                entry.previewObserver = new window.ResizeObserver(function () {
+                    tryApplyPreviewDevice(entry);
+                });
+                entry.previewObserver.observe(previewEl);
+            }
         }
     }
 
@@ -366,7 +451,10 @@
             opts.hljs = opts.hljs || {};
             opts.hljs.style = dark ? 'github-dark' : 'github';
             opts.theme = opts.theme || {};
-            opts.theme.current = dark ? 'dark' : 'light';
+            opts.theme.current = entry.explicitContentTheme || (dark ? 'dark' : 'light');
+        } else if (entry.explicitContentTheme) {
+            opts.theme = opts.theme || {};
+            opts.theme.current = entry.explicitContentTheme;
         }
         opts.markdown = opts.markdown || {};
         if (typeof opts.markdown.sanitize === 'undefined') {
@@ -432,6 +520,7 @@
             window.jQuery(entry.modalEl).off('shown.bs.modal', entry.onModalShown);
         }
 
+        disconnectPreviewDeviceObserver(entry);
         safeDestroyVditor(entry.vditor, entry.container);
 
         if (entry.wrapper && entry.wrapper._dcatVditor === entry.vditor) {
@@ -461,7 +550,12 @@
             var removePreview = !p.wrapper
                 || !document.body.contains(p.wrapper)
                 || (hasValidContainer && container.contains(p.wrapper));
-            if (!removePreview) {
+            if (removePreview) {
+                if (window.jQuery && p.modalEl && p.onModalShown) {
+                    window.jQuery(p.modalEl).off('shown.bs.modal.dcatVditorPreview', p.onModalShown);
+                    p.onModalShown = null;
+                }
+            } else {
                 remainingPreviews.push(p);
             }
         }
@@ -474,7 +568,7 @@
             applyThemeToEditor(instances[i], dark);
         }
         for (var j = 0; j < previewInstances.length; j++) {
-            if (previewInstances[j].themeMode === 'auto') {
+            if (previewInstances[j].themeMode === 'auto' && !previewInstances[j].pendingLazy) {
                 renderPreviewEntry(previewInstances[j], dark, true);
             }
         }
@@ -511,9 +605,12 @@
             syncAllThemes(false);
         });
 
-        // Bootstrap Tab 切换后重新触发尺寸布局
+        // Bootstrap Tab 切换后重新触发尺寸布局与待切换的 previewDevice
         $doc.on('shown.bs.tab.dcatVditor', function () {
             triggerResize();
+            for (var i = 0; i < instances.length; i++) {
+                tryApplyPreviewDevice(instances[i]);
+            }
         });
     }
 
@@ -545,6 +642,8 @@
 
         var options = cloneOptions(config.options || {});
         var themeMode = config.themeMode || 'auto';
+        var previewDevice = config.previewDevice || 'desktop';
+        var explicitContentTheme = config.explicitContentTheme || null;
         var readOnly = Boolean(config.readOnly);
         var disabled = Boolean(config.disabled);
         var i18n = config.i18n || {};
@@ -557,15 +656,19 @@
             delete options.upload;
         }
 
-        // 主题自动跟随 Dcat Admin 暗黑模式
+        // 主题自动跟随 Dcat Admin 暗黑模式（若显式指定 contentTheme 则尊重显式值）
         if (themeMode === 'auto') {
             var dark = isDarkMode();
             options.theme = dark ? 'dark' : 'classic';
             options.preview = options.preview || {};
             options.preview.theme = options.preview.theme || {};
-            options.preview.theme.current = dark ? 'dark' : 'light';
+            options.preview.theme.current = explicitContentTheme || (dark ? 'dark' : 'light');
             options.preview.hljs = options.preview.hljs || {};
             options.preview.hljs.style = dark ? 'github-dark' : 'github';
+        } else if (explicitContentTheme) {
+            options.preview = options.preview || {};
+            options.preview.theme = options.preview.theme || {};
+            options.preview.theme.current = explicitContentTheme;
         }
 
         // 防止用户启用 cache 但未指定 cache.id 导致 Vditor 4.x 抛异常
@@ -589,6 +692,10 @@
             modalEl: wrapperEl.closest ? wrapperEl.closest('.modal') : null,
             options: options,
             themeMode: themeMode,
+            previewDevice: previewDevice,
+            previewDeviceApplied: false,
+            previewObserver: null,
+            explicitContentTheme: explicitContentTheme,
             vditor: null,
             ready: false,
             destroyed: false,
@@ -614,11 +721,12 @@
 
         // 注入安全的同源动态上传请求头、无后缀截图补全、客户端文件名 XSS 前置拦截、外链转存同步与统一错误提示
         if (options.upload && (options.upload.url || options.upload.linkToImgUrl)) {
-            var uploadSameOrigin = !options.upload.url || isSameOriginUrl(options.upload.url);
-            var linkToImgSameOrigin = !options.upload.linkToImgUrl || isSameOriginUrl(options.upload.linkToImgUrl);
+            var uploadOptsSnapshot = options.upload;
+            var uploadSameOrigin = !uploadOptsSnapshot.url || isSameOriginUrl(uploadOptsSnapshot.url);
+            var linkToImgSameOrigin = !uploadOptsSnapshot.linkToImgUrl || isSameOriginUrl(uploadOptsSnapshot.linkToImgUrl);
             var sameOrigin = uploadSameOrigin && linkToImgSameOrigin;
-            var baseHeaders = cloneOptions(options.upload.headers || {});
-            var userSetHeaders = options.upload.setHeaders;
+            var baseHeaders = cloneOptions(uploadOptsSnapshot.headers || {});
+            var userSetHeaders = uploadOptsSnapshot.setHeaders;
 
             options.upload.setHeaders = function () {
                 var dynamicHeaders = cloneOptions(baseHeaders);
@@ -639,6 +747,13 @@
                     if (!dynamicHeaders['X-Requested-With']) {
                         dynamicHeaders['X-Requested-With'] = 'XMLHttpRequest';
                     }
+                    if (
+                        uploadOptsSnapshot.extraData
+                        && uploadOptsSnapshot.extraData._vditor_payload
+                        && !dynamicHeaders['X-Vditor-Payload']
+                    ) {
+                        dynamicHeaders['X-Vditor-Payload'] = uploadOptsSnapshot.extraData._vditor_payload;
+                    }
                 }
                 return dynamicHeaders;
             };
@@ -657,7 +772,6 @@
             };
 
             var userValidate = options.upload.validate;
-            var uploadOptsSnapshot = options.upload;
             options.upload.validate = function (files) {
                 var preCheck = validateUploadFilesClient(files, uploadOptsSnapshot, i18n);
                 if (typeof preCheck === 'string') {
@@ -672,6 +786,19 @@
             var userLinkToImgCallback = options.upload.linkToImgCallback;
             options.upload.linkToImgCallback = function (responseText) {
                 syncToTextarea();
+                if (responseText) {
+                    try {
+                        var parsed = JSON.parse(responseText);
+                        if (parsed && typeof parsed === 'object' && parsed.code !== 0) {
+                            var failedUrl = (parsed.data && parsed.data.originalURL) ? String(parsed.data.originalURL) : '';
+                            var reason = parsed.msg ? String(parsed.msg) : (i18n.linkToImgFailed || 'Failed to fetch remote image.');
+                            var notice = failedUrl ? (reason + ' (' + failedUrl + ')') : reason;
+                            notifyWarning(entry.vditor, notice);
+                        }
+                    } catch (e) {
+                        // 忽略非 JSON 响应
+                    }
+                }
                 if (typeof userLinkToImgCallback === 'function') {
                     userLinkToImgCallback(responseText);
                 }
@@ -723,6 +850,7 @@
             if (themeMode === 'auto') {
                 applyThemeToEditor(entry, isDarkMode());
             }
+            watchPreviewDevice(entry);
             syncToTextarea();
             if (typeof userAfter === 'function') {
                 userAfter();
@@ -777,10 +905,11 @@
             }
         }
 
-        // Modal 弹窗完全展开后触发布局重绘
+        // Modal 弹窗完全展开后触发布局重绘与待切换的 previewDevice
         if (window.jQuery && entry.modalEl) {
             entry.onModalShown = function () {
                 triggerResize();
+                tryApplyPreviewDevice(entry);
             };
             window.jQuery(entry.modalEl).on('shown.bs.modal', entry.onModalShown);
         }
@@ -831,7 +960,10 @@
             existing.markdown = sourceEl.value || '';
             existing.options = cloneOptions(config.options || {});
             existing.themeMode = config.themeMode || 'auto';
-            renderPreviewEntry(existing, isDarkMode(), true);
+            existing.explicitContentTheme = config.explicitContentTheme || null;
+            if (!existing.pendingLazy) {
+                renderPreviewEntry(existing, isDarkMode(), true);
+            }
             return;
         }
 
@@ -840,10 +972,33 @@
             target: targetEl,
             markdown: sourceEl.value || '',
             options: cloneOptions(config.options || {}),
-            themeMode: config.themeMode || 'auto'
+            themeMode: config.themeMode || 'auto',
+            explicitContentTheme: config.explicitContentTheme || null,
+            lazy: Boolean(config.lazy),
+            pendingLazy: false,
+            modalEl: wrapperEl.closest ? wrapperEl.closest('.modal') : null,
+            onModalShown: null
         };
 
-        renderPreviewEntry(entry, isDarkMode(), false);
+        // 在隐藏的 Modal 内默认懒渲染：避免 Grid 列表多行 Modal 同时渲染造成页面卡顿
+        if (entry.lazy && entry.modalEl && window.jQuery && !isModalVisible(entry.modalEl)) {
+            entry.pendingLazy = true;
+            entry.onModalShown = function () {
+                if (!entry.pendingLazy) {
+                    return;
+                }
+                entry.pendingLazy = false;
+                if (window.jQuery && entry.modalEl && entry.onModalShown) {
+                    window.jQuery(entry.modalEl).off('shown.bs.modal.dcatVditorPreview', entry.onModalShown);
+                    entry.onModalShown = null;
+                }
+                renderPreviewEntry(entry, isDarkMode(), false);
+            };
+            window.jQuery(entry.modalEl).on('shown.bs.modal.dcatVditorPreview', entry.onModalShown);
+        } else {
+            renderPreviewEntry(entry, isDarkMode(), false);
+        }
+
         previewInstances.push(entry);
     }
 

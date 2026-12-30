@@ -339,4 +339,112 @@ class UploadControllerTest extends TestCase
 
         $this->assertSame(400, (new UploadController())->upload($request)->getStatusCode());
     }
+
+    public function testFetchImageRequiresLinkToImgFlagInSignedPayload(): void
+    {
+        // 普通表单令牌（无 link_to_img: true）不得调用 fetch-image 接口
+        $normalToken = $this->signPayload(['link_to_img' => false]);
+        $req = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $normalToken],
+            json_encode(['url' => 'https://example.com/a.png'])
+        );
+
+        $this->assertSame(403, (new UploadController())->fetchImage($req)->getStatusCode());
+    }
+
+    public function testFetchImageSkipsSameHostDiskUrlAndDecodesBase64AndTransfersRemote(): void
+    {
+        $token = $this->signPayload(['disk' => 'oss', 'dir' => 'articles/fetched', 'link_to_img' => true]);
+
+        // 1) 同域 CDN URL 直接原样返回，不重复上传
+        $sameHostReq = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $token],
+            json_encode(['url' => 'https://cdn.test/oss/existing/photo.png'])
+        );
+        $sameHostRes = (new UploadController())->fetchImage($sameHostReq);
+        $sameHostData = $sameHostRes->getData(true);
+        $this->assertSame(200, $sameHostRes->getStatusCode());
+        $this->assertSame(0, $sameHostData['code']);
+        $this->assertSame('https://cdn.test/oss/existing/photo.png', $sameHostData['data']['url']);
+        $this->assertEmpty($this->storedFiles);
+
+        // 2) Base64 图片解码并走 FileValidator 落盘
+        $b64 = 'data:image/png;base64,'.base64_encode($this->pngBytes());
+        $b64Req = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $token],
+            json_encode(['url' => $b64])
+        );
+        $b64Res = (new UploadController())->fetchImage($b64Req);
+        $b64Data = $b64Res->getData(true);
+        $this->assertSame(200, $b64Res->getStatusCode());
+        $this->assertSame(0, $b64Data['code']);
+        $this->assertSame($b64, $b64Data['data']['originalURL']);
+        $this->assertStringStartsWith('https://cdn.test/oss/articles/fetched/', $b64Data['data']['url']);
+        $this->assertStringEndsWith('.png', $b64Data['data']['url']);
+
+        // 3) 外链图片下载（注入 mock download）走 FileValidator 落盘并返回新 URL
+        $pngBytes = $this->pngBytes();
+        $controller = new class($pngBytes) extends UploadController {
+            private string $bytes;
+
+            public function __construct(string $bytes)
+            {
+                $this->bytes = $bytes;
+            }
+
+            protected function downloadRemoteImage(string $url, int $maxBytes): array
+            {
+                return [
+                    'bytes'        => $this->bytes,
+                    'content_type' => 'image/png',
+                    'final_url'    => 'https://mmbiz.qpic.cn/mmbiz_png/no-ext-path',
+                ];
+            }
+        };
+        $remoteReq = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $token],
+            json_encode(['url' => 'https://mmbiz.qpic.cn/mmbiz_png/no-ext-path'])
+        );
+        $remoteRes = $controller->fetchImage($remoteReq);
+        $remoteData = $remoteRes->getData(true);
+        $this->assertSame(0, $remoteData['code']);
+        $this->assertSame('https://mmbiz.qpic.cn/mmbiz_png/no-ext-path', $remoteData['data']['originalURL']);
+        $this->assertStringStartsWith('https://cdn.test/oss/articles/fetched/', $remoteData['data']['url']);
+        $this->assertStringEndsWith('.png', $remoteData['data']['url']);
+
+        // 4) SSRF 内网地址直接返回错误且不落盘
+        $ssrfReq = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $token],
+            json_encode(['url' => 'http://169.254.169.254/latest/meta-data/'])
+        );
+        $ssrfRes = (new UploadController())->fetchImage($ssrfReq);
+        $ssrfData = $ssrfRes->getData(true);
+        $this->assertSame(1, $ssrfData['code']);
+        $this->assertNotEmpty($ssrfData['msg']);
+    }
 }
