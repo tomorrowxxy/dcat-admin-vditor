@@ -31,7 +31,7 @@
 ## 环境要求
 
 - PHP >= 7.4（需启用 `fileinfo`、`json` 扩展，已兼容 PHP 7.4 ~ 8.5）
-- Dcat Admin `~2.0`
+- Dcat Admin 2.x（兼容官方版及各类社区维护分支，扩展包不强绑定 `dcat/laravel-admin` 依赖以避免与社区 fork 冲突）
 
 ## 安装
 

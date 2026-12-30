@@ -21,8 +21,6 @@ class VditorFieldTest extends TestCase
         $this->appKey = 'base64:'.base64_encode(random_bytes(32));
 
         $app = new Container();
-        $app->instance('admin.context', new \Dcat\Admin\Support\Context());
-        $app->instance('admin.asset', new \Dcat\Admin\Layout\Asset());
         $app->instance('config', new ConfigRepository([
             'app' => [
                 'key'    => $this->appKey,
