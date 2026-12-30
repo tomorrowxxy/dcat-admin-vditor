@@ -1,0 +1,53 @@
+{
+    "name": "tomorrowxxy/dcat-admin-vditor",
+    "description": "Vditor 4.x Markdown editor extension for Dcat Admin 2.x with hardened upload security, PJAX/Modal/hasMany/DarkMode support.",
+    "type": "library",
+    "keywords": [
+        "dcat-admin",
+        "extension",
+        "vditor",
+        "markdown",
+        "editor",
+        "laravel"
+    ],
+    "homepage": "https://github.com/tomorrowxxy/dcat-admin-vditor",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "tomorrowxxy",
+            "email": "tomorrowxxy@foxmail.com"
+        }
+    ],
+    "require": {
+        "php": ">=7.4",
+        "ext-fileinfo": "*",
+        "ext-json": "*",
+        "dcat/laravel-admin": "~2.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^9.6|^10.5|^11.5|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Tomorrowxxy\\DcatAdminVditor\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tomorrowxxy\\DcatAdminVditor\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "dcat-admin": "Tomorrowxxy\\DcatAdminVditor\\VditorServiceProvider",
+        "laravel": {
+            "providers": [
+                "Tomorrowxxy\\DcatAdminVditor\\VditorServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

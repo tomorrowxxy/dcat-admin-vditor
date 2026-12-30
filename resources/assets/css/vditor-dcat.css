@@ -1,0 +1,39 @@
+/* Dcat Admin 适配样式 */
+.dcat-vditor-field {
+    width: 100%;
+}
+
+.dcat-vditor-field .vditor {
+    border-radius: 0.35rem;
+    border-color: #d9dee3;
+    transition: border-color 0.15s ease-in-out;
+}
+
+.dcat-vditor-field .vditor--fullscreen {
+    z-index: 99999 !important;
+    border-radius: 0;
+}
+
+.dcat-vditor-field .vditor-toolbar {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+}
+
+/* 暗黑模式边框与容器适配 */
+body.dark-mode .dcat-vditor-field .vditor {
+    border-color: #3b4253;
+}
+
+/* Show 详情页预览容器 */
+.dcat-vditor-preview {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.dcat-vditor-preview .dcat-vditor-preview-render {
+    padding: 0.5rem 0;
+}
+
+body.dark-mode .dcat-vditor-preview .vditor-reset {
+    color: #d1d5db;
+}
