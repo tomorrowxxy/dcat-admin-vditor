@@ -104,14 +104,24 @@ class FileValidatorTest extends TestCase
         $ok = FileValidator::validate($cleanSvg, ['svg', 'png'], 1024 * 1024);
         $this->assertSame('svg', $ok['extension']);
 
-        // 显式允许 svg 时，含 script 或 onload 的恶意 svg 依然必须拦截
-        $xssSvg = $this->makeTempUploadedFile(
+        // 显式允许 svg 时，含 script / onload / 实体编码 / foreignObject / XXE 的恶意 svg 依然必须拦截
+        $maliciousSvgs = [
             '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>',
-            'xss.svg',
-            'image/svg+xml'
-        );
-        $this->expectException(InvalidArgumentException::class);
-        FileValidator::validate($xssSvg, ['svg'], 1024 * 1024);
+            '<svg xmlns="http://www.w3.org/2000/svg"><a xlink:href="&#106;avascript:alert(1)"><rect width="10" height="10"/></a></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><iframe srcdoc="x"></iframe></foreignObject></svg>',
+            '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&xxe;</svg>',
+            '<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+        ];
+
+        foreach ($maliciousSvgs as $idx => $payload) {
+            $xssSvg = $this->makeTempUploadedFile($payload, "xss_{$idx}.svg", 'image/svg+xml');
+            try {
+                FileValidator::validate($xssSvg, ['svg'], 1024 * 1024);
+                $this->fail("Malicious SVG #{$idx} should have been rejected.");
+            } catch (InvalidArgumentException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
     }
 
     public function testOversizedAndEmptyFilesAreRejected(): void

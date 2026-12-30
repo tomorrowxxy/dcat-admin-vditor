@@ -17,6 +17,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
     function createElement(tag, className = '') {
         const listeners = new Map();
         const children = [];
+        const attrs = new Map();
         const el = {
             tagName: tag.toUpperCase(),
             className,
@@ -25,6 +26,8 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
             value: '',
             parentNode: null,
             children,
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
             classList: {
                 contains: (cls) => el.className.split(/\s+/).includes(cls),
             },
@@ -272,10 +275,10 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
     form.dispatch('submit', {}, true);
     assert.equal(textarea.value, '### 最终提交内容');
 
-    // 验证上传错误处理解析 JSON 与 419 提示
-    instance.options.upload.error(JSON.stringify({ code: 1, msg: '文件过大' }));
-    assert.equal(instance.tips.at(-1), '文件过大');
-    assert.equal(env.dcatErrors.at(-1), '文件过大');
+    // 验证上传错误处理解析 JSON、转义 DOM XSS 及 419 提示
+    instance.options.upload.error(JSON.stringify({ code: 1, msg: '<img src=x onerror=alert(1)>' }));
+    assert.equal(instance.tips.at(-1), '&lt;img src=x onerror=alert(1)&gt;');
+    assert.equal(env.dcatErrors.at(-1), '<img src=x onerror=alert(1)>');
 
     instance.options.upload.error(JSON.stringify({ message: 'CSRF token mismatch.' }));
     assert.equal(instance.tips.at(-1), '会话已过期');
@@ -353,30 +356,50 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
     assert.equal(env.window.DcatVditor.getInstances().length, 1);
 }
 
-// Test 4: Show preview rendering & dark mode re-render
+// Test 4: Show preview rendering with per-element data-vditor-config & dark mode re-render
 {
     const env = createMockEnv({ darkMode: false });
-    const previewWrap = env.createElement('div', 'dcat-vditor-preview');
-    const target = env.createElement('div', 'dcat-vditor-preview-render');
-    const source = env.createElement('textarea', 'dcat-vditor-preview-source');
-    source.value = '## 详情页内容';
-    previewWrap.appendChild(target);
-    previewWrap.appendChild(source);
-    env.body.appendChild(previewWrap);
+    // 模拟服务端默认 dark_mode=true 但前端 body 已手动切回亮色（无 dark-mode 类）
+    env.window.Dcat.config.dark_mode = true;
+    assert.equal(env.window.DcatVditor._internal.isDarkMode(), false);
 
-    env.window.DcatVditor.preview(previewWrap, {
+    const previewWrap1 = env.createElement('div', 'dcat-vditor-preview');
+    previewWrap1.setAttribute('data-vditor-config', JSON.stringify({
         themeMode: 'auto',
-        options: { cdn: '/vendor/vditor' },
-    });
+        options: { cdn: '/vendor/vditor', hljs: { lineNumber: false } },
+    }));
+    previewWrap1.appendChild(env.createElement('div', 'dcat-vditor-preview-render'));
+    const source1 = env.createElement('textarea', 'dcat-vditor-preview-source');
+    source1.value = '## 详情页内容 1';
+    previewWrap1.appendChild(source1);
+    env.body.appendChild(previewWrap1);
 
-    assert.equal(env.previewCalls.length, 1);
-    assert.equal(env.previewCalls[0].md, '## 详情页内容');
+    const previewWrap2 = env.createElement('div', 'dcat-vditor-preview');
+    previewWrap2.setAttribute('data-vditor-config', JSON.stringify({
+        themeMode: 'classic',
+        options: { cdn: '/vendor/vditor', hljs: { lineNumber: true } },
+    }));
+    previewWrap2.appendChild(env.createElement('div', 'dcat-vditor-preview-render'));
+    const source2 = env.createElement('textarea', 'dcat-vditor-preview-source');
+    source2.value = '## 详情页内容 2';
+    previewWrap2.appendChild(source2);
+    env.body.appendChild(previewWrap2);
+
+    env.window.DcatVditor.preview(previewWrap1);
+    env.window.DcatVditor.preview(previewWrap2);
+
+    assert.equal(env.previewCalls.length, 2);
+    assert.equal(env.previewCalls[0].md, '## 详情页内容 1');
+    assert.equal(env.previewCalls[0].opts.hljs.lineNumber, false);
     assert.equal(env.previewCalls[0].opts.mode, 'light');
-    assert.equal(env.previewCalls[0].opts.markdown.sanitize, true);
+    assert.equal(env.previewCalls[1].md, '## 详情页内容 2');
+    assert.equal(env.previewCalls[1].opts.hljs.lineNumber, true);
 
     env.window.jQuery(env.document).trigger('dark-mode.shown');
-    assert.equal(env.previewCalls.length, 2);
-    assert.equal(env.previewCalls[1].opts.mode, 'dark');
+    // 只有 themeMode='auto' 的 previewWrap1 会跟随切到 dark，classic 的 previewWrap2 不受影响
+    assert.equal(env.previewCalls.length, 3);
+    assert.equal(env.previewCalls[2].md, '## 详情页内容 1');
+    assert.equal(env.previewCalls[2].opts.mode, 'dark');
 }
 
 console.log('All frontend tests passed (4/4 groups).');

@@ -475,6 +475,17 @@ class Vditor extends Field
             $merged['lang'] = self::resolveLocale('auto');
         }
 
+        // 若设置的数字高度小于默认 minHeight 且未单独覆盖 minHeight，自动收敛 minHeight 使高度生效
+        if (
+            isset($merged['height'], $merged['minHeight'])
+            && is_numeric($merged['height'])
+            && is_numeric($merged['minHeight'])
+            && ! array_key_exists('minHeight', $this->options)
+            && (int) $merged['height'] < (int) $merged['minHeight']
+        ) {
+            $merged['minHeight'] = (int) $merged['height'];
+        }
+
         // 同步处理上传配置
         $merged = $this->applyUploadOptions($merged);
 
@@ -572,10 +583,11 @@ class Vditor extends Field
             $dir = FileValidator::sanitizeDirectory($dir);
 
             $upload['extraData']['_vditor_payload'] = UploadPayload::sign([
-                'disk'       => $disk,
-                'dir'        => $dir,
-                'max_size'   => $maxSizeBytes,
-                'extensions' => $allowedExtensions,
+                'disk'         => $disk,
+                'dir'          => $dir,
+                'max_size'     => $maxSizeBytes,
+                'extensions'   => $allowedExtensions,
+                'force_enable' => $this->uploadEnabled === true,
             ], UploadPayload::resolveSecret());
         }
 

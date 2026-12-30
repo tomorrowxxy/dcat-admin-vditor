@@ -271,6 +271,19 @@ namespace Dcat\Admin\Extend {
             {
             }
 
+            protected function formatAssetFiles($files)
+            {
+                if (is_array($files)) {
+                    return array_map([$this, 'formatAssetFiles'], $files);
+                }
+
+                if (is_string($files) && preg_match('#^https?://#i', $files)) {
+                    return $files;
+                }
+
+                return '@'.$this->getName().'.path/'.trim((string) $files, '/');
+            }
+
             public function getName()
             {
                 return $this->name ?: 'ugeek.dcat-admin-vditor';

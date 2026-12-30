@@ -104,6 +104,25 @@ class Setting extends Form
     }
 
     /**
+     * 处理配置保存请求，捕获参数校验异常并转为友好的 Dcat 错误提示。
+     *
+     * @param  array  $input
+     * @return \Dcat\Admin\Http\JsonResponse
+     */
+    public function handle(array $input)
+    {
+        try {
+            $formatted = $this->formatInput($input);
+        } catch (InvalidArgumentException $e) {
+            return $this->response()->error($e->getMessage());
+        }
+
+        $this->extension()->config($formatted);
+
+        return $this->response()->success(trans('admin.save_succeeded'))->refresh();
+    }
+
+    /**
      * 校验并规范化后台保存的配置项。
      *
      * @param  array  $input
@@ -114,7 +133,7 @@ class Setting extends Form
         $cdn = trim((string) ($input['cdn'] ?? ''));
         if ($cdn !== '') {
             $cdn = VditorServiceProvider::normalizeCdn($cdn);
-            $isRelative = strpos($cdn, '/') === 0;
+            $isRelative = strpos($cdn, '/') === 0 && strpos($cdn, '//') !== 0;
             $isHttpUrl = (bool) preg_match('#^https?://#i', $cdn) && filter_var($cdn, FILTER_VALIDATE_URL) !== false;
             if (! $isRelative && ! $isHttpUrl) {
                 throw new InvalidArgumentException($this->trans('vditor.invalid_cdn'));
@@ -134,7 +153,8 @@ class Setting extends Form
         $extra = trim((string) ($input['extra_options'] ?? ''));
         if ($extra !== '') {
             $decoded = json_decode($extra, true);
-            if (! is_array($decoded) || json_last_error() !== JSON_ERROR_NONE) {
+            $isList = is_array($decoded) && $decoded !== [] && array_keys($decoded) === range(0, count($decoded) - 1);
+            if (! is_array($decoded) || $isList || json_last_error() !== JSON_ERROR_NONE) {
                 throw new InvalidArgumentException($this->trans('vditor.invalid_extra_options'));
             }
         }

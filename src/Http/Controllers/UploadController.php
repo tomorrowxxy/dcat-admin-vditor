@@ -131,6 +131,17 @@ class UploadController
                 );
             }
 
+            // 全局关闭上传时，拦截此前签发的旧令牌（除非字段代码显式 force_enable）
+            if (! $this->settingBool('upload_enable', true) && empty($payload['force_enable'])) {
+                return $this->vditorResponse(
+                    1,
+                    $this->trans('upload_disabled', 'File upload is disabled.'),
+                    [],
+                    [],
+                    403
+                );
+            }
+
             return [
                 'disk'       => (string) ($payload['disk'] ?? $this->defaultDisk()),
                 'dir'        => (string) ($payload['dir'] ?? $this->defaultDirectory()),

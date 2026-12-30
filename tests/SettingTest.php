@@ -73,4 +73,20 @@ class SettingTest extends TestCase
             'extra_options' => '{invalid json',
         ]);
     }
+
+    public function testFormatInputRejectsJsonArrayForExtraOptions(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->invokeFormatInput([
+            'extra_options' => '[1, 2, 3]',
+        ]);
+    }
+
+    public function testFormatInputRejectsProtocolRelativeCdnUrl(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->invokeFormatInput([
+            'cdn' => '//evil.example.com/vditor',
+        ]);
+    }
 }

@@ -181,4 +181,36 @@ class VditorFieldTest extends TestCase
         $provider = new VditorServiceProvider(null);
         $this->assertSame('Vditor Markdown Editor', $provider->getAlias());
     }
+
+    public function testHeightSmallerThanDefaultMinHeightClampsMinHeight(): void
+    {
+        $field = new Vditor('content', ['内容']);
+        $field->height(200);
+
+        $options = $field->buildVditorOptions();
+        $this->assertSame(200, $options['height']);
+        $this->assertSame(200, $options['minHeight']);
+    }
+
+    public function testServiceProviderFormatAssetFilesPreservesRootRelativeCdn(): void
+    {
+        $provider = new VditorServiceProvider(null);
+        $method = new \ReflectionMethod(VditorServiceProvider::class, 'formatAssetFiles');
+        if (PHP_VERSION_ID < 80100) {
+            $method->setAccessible(true);
+        }
+
+        $this->assertSame(
+            '/static/vditor/dist/index.min.js',
+            $method->invoke($provider, '/static/vditor/dist/index.min.js')
+        );
+        $this->assertSame(
+            'https://cdn.example.com/vditor/dist/index.min.js',
+            $method->invoke($provider, 'https://cdn.example.com/vditor/dist/index.min.js')
+        );
+        $this->assertSame(
+            '@ugeek.dcat-admin-vditor.path/js/vditor-dcat.js',
+            $method->invoke($provider, 'js/vditor-dcat.js')
+        );
+    }
 }

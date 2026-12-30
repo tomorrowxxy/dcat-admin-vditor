@@ -79,6 +79,25 @@ class VditorServiceProvider extends ServiceProvider
     }
 
     /**
+     * 兼容绝对 URL 与以 / 开头的站点相对路径，避免相对路径 CDN 被错误拼接扩展路径前缀。
+     *
+     * @param  string|array  $files
+     * @return mixed
+     */
+    protected function formatAssetFiles($files)
+    {
+        if (is_array($files)) {
+            return array_map([$this, 'formatAssetFiles'], $files);
+        }
+
+        if (is_string($files) && strpos($files, '/') === 0) {
+            return $files;
+        }
+
+        return parent::formatAssetFiles($files);
+    }
+
+    /**
      * 规范化 CDN 地址：去除末尾斜杠及误填的 /dist 后缀。
      *
      * @param  string  $cdn

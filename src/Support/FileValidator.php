@@ -259,11 +259,22 @@ class FileValidator
             }
         }
 
-        // 若显式放开 SVG 上传，禁止包含 script 标签或内联事件处理器
+        // 若显式放开 SVG 上传，深度检测并拦截脚本、事件处理器、危险标签、实体/XSL 注入与危险 URI 协议
         if ($clientExt === 'svg') {
             $svgContent = (string) @file_get_contents($realPath);
-            if (preg_match('/<\s*script\b|\bon[a-z]+\s*=|javascript\s*:/i', $svgContent)) {
-                throw new InvalidArgumentException('SVG file contains potentially unsafe script content.');
+            $decodedSvg = html_entity_decode($svgContent, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $checkTargets = [$svgContent, $decodedSvg];
+            $svgDangerPattern = '/<\s*(script|foreignObject|iframe|object|embed|applet|handler)\b'
+                .'|<!\s*(ENTITY|DOCTYPE)\b'
+                .'|<\?\s*xml-stylesheet\b'
+                .'|\bon[a-z]+\s*='
+                .'|(?:java|vb)script\s*:'
+                .'|data\s*:\s*(?:text\/html|image\/svg)/i';
+
+            foreach ($checkTargets as $target) {
+                if (preg_match($svgDangerPattern, $target)) {
+                    throw new InvalidArgumentException('SVG file contains potentially unsafe script content.');
+                }
             }
         }
 

@@ -10,10 +10,19 @@
     var globalEventsBound = false;
 
     function isDarkMode() {
-        if (document.body && document.body.classList.contains('dark-mode')) {
-            return true;
+        if (document.body) {
+            return document.body.classList.contains('dark-mode');
         }
         return Boolean(window.Dcat && window.Dcat.config && window.Dcat.config.dark_mode);
+    }
+
+    function escapeHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function getCsrfToken() {
@@ -53,11 +62,12 @@
     }
 
     function notifyError(vditor, message) {
+        var plain = String(message || '');
         if (vditor && typeof vditor.tip === 'function') {
-            vditor.tip(message, 5000);
+            vditor.tip(escapeHtml(plain), 5000);
         }
         if (window.Dcat && typeof window.Dcat.error === 'function') {
-            window.Dcat.error(message);
+            window.Dcat.error(plain);
         }
     }
 
@@ -426,6 +436,17 @@
         var sourceEl = wrapperEl.querySelector('.dcat-vditor-preview-source');
         if (!targetEl || !sourceEl) {
             return;
+        }
+
+        if (!config && typeof wrapperEl.getAttribute === 'function') {
+            var rawConfig = wrapperEl.getAttribute('data-vditor-config');
+            if (rawConfig) {
+                try {
+                    config = JSON.parse(rawConfig);
+                } catch (e) {
+                    config = {};
+                }
+            }
         }
 
         config = config || {};
