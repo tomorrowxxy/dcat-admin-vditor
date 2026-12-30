@@ -27,6 +27,8 @@ class DcatIntegrationTest extends TestCase
         $this->assertSame(VditorServiceProvider::class, $composer['extra']['dcat-admin'] ?? null);
         $this->assertArrayNotHasKey('dcat/laravel-admin', $composer['require'] ?? []);
         $this->assertArrayNotHasKey('dcat/laravel-admin', $composer['require-dev'] ?? []);
+        $this->assertArrayNotHasKey('illuminate/http', $composer['require-dev'] ?? []);
+        $this->assertArrayNotHasKey('illuminate/support', $composer['require-dev'] ?? []);
     }
 
     public function testDcatResolveHtmlParsesFormTemplateSafelyWithXssPayloads(): void

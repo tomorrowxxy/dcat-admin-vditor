@@ -2,16 +2,13 @@
 
 namespace Tomorrowxxy\DcatAdminVditor\Tests;
 
-use Illuminate\Config\Repository as ConfigRepository;
-use Illuminate\Container\Container;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Facade;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\File\UploadedFile as SymfonyUploadedFile;
 use Tomorrowxxy\DcatAdminVditor\Http\Controllers\UploadController;
 use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
+use Tomorrowxxy\DcatAdminVditor\Tests\Support\TestRegistry;
 
 class UploadControllerTest extends TestCase
 {
@@ -30,8 +27,8 @@ class UploadControllerTest extends TestCase
         $this->appKey = 'base64:'.base64_encode(random_bytes(32));
         $this->storedFiles = [];
 
-        $app = new Container();
-        $app->instance('config', new ConfigRepository([
+        TestRegistry::reset();
+        TestRegistry::$config = [
             'app' => [
                 'key'    => $this->appKey,
                 'locale' => 'zh_CN',
@@ -47,58 +44,35 @@ class UploadControllerTest extends TestCase
                     'oss'    => ['driver' => 's3'],
                 ],
             ],
-        ]));
+        ];
 
-        // 绑定 ResponseFactory 以支持 response()->json(...)
-        $app->instance(\Illuminate\Contracts\Routing\ResponseFactory::class, new class {
-            public function json($data = [], $status = 200, array $headers = [], $options = 0): JsonResponse
-            {
-                return new JsonResponse($data, $status, $headers, $options);
-            }
-        });
+        foreach (['public', 'oss'] as $diskName) {
+            $storedRef = &$this->storedFiles;
+            TestRegistry::$disks[$diskName] = new class($diskName, $storedRef) {
+                protected string $diskName;
+                /** @var array */
+                protected $stored;
 
-        // 绑定模拟文件系统用于验证写入的 disk 与目录
-        $storedRef = &$this->storedFiles;
-        $app->instance('filesystem', new class($storedRef) {
-            /** @var array */
-            protected $stored;
+                public function __construct(string $diskName, &$stored)
+                {
+                    $this->diskName = $diskName;
+                    $this->stored = &$stored;
+                }
 
-            public function __construct(&$stored)
-            {
-                $this->stored = &$stored;
-            }
+                public function putFileAs($dir, SymfonyUploadedFile $file, $name)
+                {
+                    $path = trim((string) $dir, '/').'/'.$name;
+                    $this->stored[$this->diskName][$path] = (string) file_get_contents($file->getRealPath());
 
-            public function disk($name)
-            {
-                $stored = &$this->stored;
-                return new class($name, $stored) {
-                    protected string $diskName;
-                    /** @var array */
-                    protected $stored;
+                    return $path;
+                }
 
-                    public function __construct(string $diskName, &$stored)
-                    {
-                        $this->diskName = $diskName;
-                        $this->stored = &$stored;
-                    }
-
-                    public function putFileAs($dir, SymfonyUploadedFile $file, $name)
-                    {
-                        $path = trim((string) $dir, '/').'/'.$name;
-                        $this->stored[$this->diskName][$path] = (string) file_get_contents($file->getRealPath());
-                        return $path;
-                    }
-
-                    public function url($path)
-                    {
-                        return 'https://cdn.test/'.$this->diskName.'/'.ltrim((string) $path, '/');
-                    }
-                };
-            }
-        });
-
-        Container::setInstance($app);
-        Facade::setFacadeApplication($app);
+                public function url($path)
+                {
+                    return 'https://cdn.test/'.$this->diskName.'/'.ltrim((string) $path, '/');
+                }
+            };
+        }
     }
 
     protected function tearDown(): void
@@ -109,9 +83,7 @@ class UploadControllerTest extends TestCase
             }
         }
         $this->tempFiles = [];
-        Facade::clearResolvedInstances();
-        Facade::setFacadeApplication(null);
-        Container::setInstance(null);
+        TestRegistry::reset();
         parent::tearDown();
     }
 
@@ -126,12 +98,7 @@ class UploadControllerTest extends TestCase
 
     protected function makeUploadRequest(array $params = [], array $files = []): Request
     {
-        $request = Request::create('/admin/dcat-vditor/upload', 'POST', $params);
-        foreach ($files as $key => $value) {
-            $request->files->set($key, $value);
-        }
-
-        return $request;
+        return Request::create('/admin/dcat-vditor/upload', 'POST', $params, [], $files);
     }
 
     protected function pngBytes(): string
@@ -156,8 +123,7 @@ class UploadControllerTest extends TestCase
             'file' => [$this->makeUploadedFile($this->pngBytes(), '中文封面图.png')],
         ]);
 
-        $controller = new UploadController();
-        $response = $controller->upload($request);
+        $response = (new UploadController())->upload($request);
 
         $this->assertSame(200, $response->getStatusCode());
         $data = $response->getData(true);

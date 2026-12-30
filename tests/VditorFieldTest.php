@@ -2,12 +2,10 @@
 
 namespace Tomorrowxxy\DcatAdminVditor\Tests;
 
-use Illuminate\Config\Repository as ConfigRepository;
-use Illuminate\Container\Container;
-use Illuminate\Support\Facades\Facade;
 use PHPUnit\Framework\TestCase;
 use Tomorrowxxy\DcatAdminVditor\Form\Field\Vditor;
 use Tomorrowxxy\DcatAdminVditor\Support\UploadPayload;
+use Tomorrowxxy\DcatAdminVditor\Tests\Support\TestRegistry;
 use Tomorrowxxy\DcatAdminVditor\VditorServiceProvider;
 
 class VditorFieldTest extends TestCase
@@ -19,9 +17,8 @@ class VditorFieldTest extends TestCase
         parent::setUp();
 
         $this->appKey = 'base64:'.base64_encode(random_bytes(32));
-
-        $app = new Container();
-        $app->instance('config', new ConfigRepository([
+        TestRegistry::reset();
+        TestRegistry::$config = [
             'app' => [
                 'key'    => $this->appKey,
                 'locale' => 'zh_CN',
@@ -34,41 +31,12 @@ class VditorFieldTest extends TestCase
                     'disk' => 'public',
                 ],
             ],
-        ]));
-        $app->instance('translator', new class {
-            public function get($key, array $replace = [], $locale = null)
-            {
-                return $key;
-            }
-        });
-        $urlGenerator = new class {
-            public function isValidUrl($path): bool
-            {
-                return (bool) preg_match('#^https?://#i', (string) $path);
-            }
-
-            public function to($path, $extra = [], $secure = null)
-            {
-                return 'http://localhost/'.ltrim((string) $path, '/');
-            }
-
-            public function asset($path, $secure = null)
-            {
-                return 'http://localhost/'.ltrim((string) $path, '/');
-            }
-        };
-        $app->instance('url', $urlGenerator);
-        $app->instance(\Illuminate\Contracts\Routing\UrlGenerator::class, $urlGenerator);
-
-        Container::setInstance($app);
-        Facade::setFacadeApplication($app);
+        ];
     }
 
     protected function tearDown(): void
     {
-        Facade::clearResolvedInstances();
-        Facade::setFacadeApplication(null);
-        Container::setInstance(null);
+        TestRegistry::reset();
         parent::tearDown();
     }
 
@@ -210,7 +178,7 @@ class VditorFieldTest extends TestCase
 
     public function testServiceProviderGetAliasFallsBackCleanly(): void
     {
-        $provider = new VditorServiceProvider(Container::getInstance());
+        $provider = new VditorServiceProvider(null);
         $this->assertSame('Vditor Markdown Editor', $provider->getAlias());
     }
 }
