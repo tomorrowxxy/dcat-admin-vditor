@@ -33,22 +33,55 @@
         return meta ? (meta.getAttribute('content') || '') : '';
     }
 
-    function clonePlainObject(obj) {
-        if (!obj || typeof obj !== 'object') {
-            return {};
+    function isSameOriginUrl(targetUrl) {
+        if (!targetUrl) {
+            return false;
+        }
+        var urlStr = String(targetUrl).trim();
+        if (urlStr.indexOf('/') === 0 && urlStr.indexOf('//') !== 0) {
+            return true;
         }
         try {
-            return JSON.parse(JSON.stringify(obj));
+            var baseHref = (window.location && window.location.href) ? window.location.href : 'http://localhost/';
+            var parsed = new window.URL(urlStr, baseHref);
+            var currentOrigin = (window.location && window.location.origin) ? window.location.origin : parsed.origin;
+            return parsed.origin === currentOrigin;
         } catch (e) {
-            return {};
+            return false;
         }
+    }
+
+    /**
+     * 递归浅/深拷贝配置对象：普通对象与数组递归拷贝，保留函数引用与原始值。
+     */
+    function cloneOptions(value) {
+        if (value === null || typeof value !== 'object') {
+            return value;
+        }
+        if (Array.isArray(value)) {
+            var arr = [];
+            for (var i = 0; i < value.length; i++) {
+                arr.push(cloneOptions(value[i]));
+            }
+            return arr;
+        }
+        var proto = Object.getPrototypeOf(value);
+        if (proto !== Object.prototype && proto !== null) {
+            return value;
+        }
+        var copy = {};
+        var keys = Object.keys(value);
+        for (var j = 0; j < keys.length; j++) {
+            copy[keys[j]] = cloneOptions(value[keys[j]]);
+        }
+        return copy;
     }
 
     function sanitizeClientFilename(name) {
         return String(name || '')
             .replace(/[\x00-\x1F\x7F<>"'\\`\[\]()#]/g, '')
-            .replace(/\s+/g, '-')
-            .trim() || 'file';
+            .trim()
+            .replace(/\s+/g, '-') || 'file';
     }
 
     function resolveContentThemePath(options) {
@@ -62,12 +95,13 @@
     }
 
     function notifyError(vditor, message) {
-        var plain = String(message || '');
+        var escaped = escapeHtml(String(message || ''));
         if (vditor && typeof vditor.tip === 'function') {
-            vditor.tip(escapeHtml(plain), 5000);
+            vditor.tip(escaped, 5000);
         }
         if (window.Dcat && typeof window.Dcat.error === 'function') {
-            window.Dcat.error(plain);
+            // Dcat.error 基于 Toastr（默认 escapeHtml: false），传入转义后文本防止 DOM XSS
+            window.Dcat.error(escaped);
         }
     }
 
@@ -101,8 +135,96 @@
         return fallback;
     }
 
+    /**
+     * 前置校验待上传文件：在 Vditor 4.0.1 内置未转义拼接 File.name 到 innerHTML 之前完成拦截，
+     * 防止恶意文件名触发客户端 DOM XSS。
+     */
+    function validateUploadFilesClient(files, uploadOpts, i18n) {
+        if (!files || !files.length) {
+            return true;
+        }
+        i18n = i18n || {};
+        var maxBytes = Number(uploadOpts.max) || 0;
+        var acceptStr = String(uploadOpts.accept || '').trim();
+        var acceptList = acceptStr
+            ? acceptStr.split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean)
+            : [];
+
+        for (var i = 0; i < files.length; i++) {
+            var file = files[i];
+            if (!file) {
+                continue;
+            }
+            var rawName = String(file.name || '');
+            var safeName = escapeHtml(rawName || 'file');
+
+            if (maxBytes > 0 && Number(file.size) > maxBytes) {
+                var maxMb = Math.round((maxBytes / 1024 / 1024) * 100) / 100;
+                return safeName + ': ' + escapeHtml(i18n.fileTooLarge || ('File exceeds ' + maxMb + 'MB'));
+            }
+
+            if (acceptList.length > 0) {
+                var dotIndex = rawName.lastIndexOf('.');
+                var fileExt = dotIndex >= 0 ? rawName.slice(dotIndex).toLowerCase() : '';
+                var fileTypeGroup = String(file.type || '').split('/')[0].toLowerCase();
+
+                var matched = acceptList.some(function (rule) {
+                    if (rule.indexOf('.') === 0) {
+                        return fileExt === rule;
+                    }
+                    return fileTypeGroup !== '' && fileTypeGroup === rule.split('/')[0];
+                });
+
+                if (!matched) {
+                    return safeName + ': ' + escapeHtml(i18n.fileTypeNotAllowed || 'File type is not allowed.');
+                }
+            }
+        }
+
+        return true;
+    }
+
+    function applyReadOnlyLock(entry) {
+        if (!entry || !entry.vditor) {
+            return;
+        }
+        try {
+            entry.vditor.disabled();
+        } catch (e) {
+            // 忽略异常
+        }
+
+        // 防止 Vditor 4.0.1 工具栏「预览」开关重新解锁编辑按钮与其它模式编辑区
+        try {
+            var inner = entry.vditor.vditor;
+            if (inner) {
+                if (inner.toolbar && inner.toolbar.elements) {
+                    var lockBtns = ['preview', 'both', 'edit-mode', 'upload', 'record', 'devtools'];
+                    for (var i = 0; i < lockBtns.length; i++) {
+                        var btn = inner.toolbar.elements[lockBtns[i]];
+                        if (btn && btn.firstElementChild && btn.firstElementChild.classList) {
+                            btn.firstElementChild.classList.add('vditor-menu--disabled');
+                        }
+                    }
+                }
+                if (inner.ir && inner.ir.element) {
+                    inner.ir.element.setAttribute('contenteditable', 'false');
+                }
+                if (inner.wysiwyg && inner.wysiwyg.element) {
+                    inner.wysiwyg.element.setAttribute('contenteditable', 'false');
+                }
+                if (inner.sv && inner.sv.element) {
+                    inner.sv.element.setAttribute('readonly', 'readonly');
+                    inner.sv.element.disabled = true;
+                }
+            }
+        } catch (e) {
+            // 兼容不同版本内部结构
+        }
+    }
+
     function applyThemeToEditor(entry, dark) {
-        if (!entry || entry.themeMode !== 'auto' || !entry.ready || !entry.vditor) {
+        if (!entry || entry.themeMode !== 'auto' || !entry.ready || !entry.vditor || entry.destroyed) {
             return;
         }
         try {
@@ -117,11 +239,38 @@
         }
     }
 
-    function renderPreviewEntry(entry, dark) {
+    function applyPreviewThemeClass(wrapperEl, isDark) {
+        if (!wrapperEl || !wrapperEl.classList) {
+            return;
+        }
+        if (typeof wrapperEl.classList.remove === 'function') {
+            wrapperEl.classList.remove('dcat-vditor-preview--dark');
+            wrapperEl.classList.remove('dcat-vditor-preview--classic');
+        }
+        if (typeof wrapperEl.classList.add === 'function') {
+            wrapperEl.classList.add(isDark ? 'dcat-vditor-preview--dark' : 'dcat-vditor-preview--classic');
+        }
+    }
+
+    function renderPreviewEntry(entry, dark, replaceTarget) {
         if (!entry || !entry.target || !window.Vditor || typeof window.Vditor.preview !== 'function') {
             return;
         }
-        var opts = clonePlainObject(entry.options);
+
+        // 重渲染时替换干净节点以释放 Vditor.preview 每次绑定的旧 click 监听器
+        if (replaceTarget && entry.target.parentNode && typeof document.createElement === 'function') {
+            var fresh = document.createElement('div');
+            fresh.className = entry.target.className || 'dcat-vditor-preview-render vditor-reset';
+            if (typeof entry.target.parentNode.replaceChild === 'function') {
+                entry.target.parentNode.replaceChild(fresh, entry.target);
+                entry.target = fresh;
+            }
+        }
+
+        var opts = cloneOptions(entry.options);
+        var effectiveDark = entry.themeMode === 'dark' || (entry.themeMode === 'auto' && dark);
+        applyPreviewThemeClass(entry.wrapper, effectiveDark);
+
         if (entry.themeMode === 'auto') {
             opts.mode = dark ? 'dark' : 'light';
             opts.hljs = opts.hljs || {};
@@ -133,10 +282,41 @@
         if (typeof opts.markdown.sanitize === 'undefined') {
             opts.markdown.sanitize = true;
         }
+
         try {
-            window.Vditor.preview(entry.target, entry.markdown, opts);
+            var maybePromise = window.Vditor.preview(entry.target, entry.markdown, opts);
+            if (maybePromise && typeof maybePromise.catch === 'function') {
+                maybePromise.catch(function () {
+                    // 静默捕获异步渲染异常，避免 UnhandledPromiseRejection
+                });
+            }
         } catch (e) {
             // 防止异常阻断页面渲染
+        }
+    }
+
+    function safeDestroyVditor(vditor, containerEl) {
+        if (!vditor) {
+            return;
+        }
+        // 全屏态被直接销毁时恢复页面滚动，防止 body.style.overflow 永久锁死
+        if (containerEl && containerEl.classList && containerEl.classList.contains('vditor--fullscreen')) {
+            if (document.body && document.body.style) {
+                document.body.style.overflow = '';
+            }
+        }
+        // 先置 isDestroyed = true，阻断仍在异步加载 i18n/lute 的 Vditor 4.0.1 构造回调继续初始化
+        try {
+            vditor.isDestroyed = true;
+        } catch (e) {
+            // 忽略只读属性异常
+        }
+        if (typeof vditor.destroy === 'function') {
+            try {
+                vditor.destroy();
+            } catch (e) {
+                // 异步初始化尚未完成时 this.vditor 可能尚未挂载，忽略空指针异常
+            }
         }
     }
 
@@ -150,17 +330,15 @@
             entry.form.removeEventListener('submit', entry.onSubmitCapture, true);
         }
 
+        if (window.jQuery && entry.form && entry.onPreSerialize) {
+            window.jQuery(entry.form).off('form-pre-serialize.dcatVditor', entry.onPreSerialize);
+        }
+
         if (window.jQuery && entry.modalEl && entry.onModalShown) {
             window.jQuery(entry.modalEl).off('shown.bs.modal', entry.onModalShown);
         }
 
-        if (entry.vditor && typeof entry.vditor.destroy === 'function') {
-            try {
-                entry.vditor.destroy();
-            } catch (e) {
-                // 忽略 Vditor 销毁时可能抛出的 DOM 缺失异常
-            }
-        }
+        safeDestroyVditor(entry.vditor, entry.container);
 
         if (entry.wrapper && entry.wrapper._dcatVditor === entry.vditor) {
             delete entry.wrapper._dcatVditor;
@@ -168,12 +346,13 @@
     }
 
     function cleanupDetached(container) {
+        var hasValidContainer = Boolean(container && typeof container.contains === 'function');
         var remaining = [];
         for (var i = 0; i < instances.length; i++) {
             var entry = instances[i];
             var shouldDestroy = !entry.wrapper
                 || !document.body.contains(entry.wrapper)
-                || (container && container.contains(entry.wrapper));
+                || (hasValidContainer && container.contains(entry.wrapper));
             if (shouldDestroy) {
                 destroyEntry(entry);
             } else {
@@ -187,7 +366,7 @@
             var p = previewInstances[j];
             var removePreview = !p.wrapper
                 || !document.body.contains(p.wrapper)
-                || (container && container.contains(p.wrapper));
+                || (hasValidContainer && container.contains(p.wrapper));
             if (!removePreview) {
                 remainingPreviews.push(p);
             }
@@ -202,7 +381,7 @@
         }
         for (var j = 0; j < previewInstances.length; j++) {
             if (previewInstances[j].themeMode === 'auto') {
-                renderPreviewEntry(previewInstances[j], dark);
+                renderPreviewEntry(previewInstances[j], dark, true);
             }
         }
     }
@@ -270,7 +449,7 @@
             return null;
         }
 
-        var options = clonePlainObject(config.options || {});
+        var options = cloneOptions(config.options || {});
         var themeMode = config.themeMode || 'auto';
         var readOnly = Boolean(config.readOnly);
         var disabled = Boolean(config.disabled);
@@ -278,6 +457,11 @@
         var initialValue = textareaEl.value || '';
 
         options.value = initialValue;
+
+        // 只读或禁用态直接移除上传配置
+        if (readOnly || disabled) {
+            delete options.upload;
+        }
 
         // 主题自动跟随 Dcat Admin 暗黑模式
         if (themeMode === 'auto') {
@@ -315,21 +499,55 @@
             ready: false,
             destroyed: false,
             onSubmitCapture: null,
+            onPreSerialize: null,
             onModalShown: null
         };
 
-        // 注入安全的上传请求头、中文友好文件名处理与统一错误提示
+        // 注入安全的同源动态上传请求头、客户端文件名 XSS 前置拦截、中文友好文件名与统一错误提示
         if (options.upload && options.upload.url) {
-            options.upload.headers = options.upload.headers || {};
-            var token = getCsrfToken();
-            if (token && !options.upload.headers['X-CSRF-TOKEN']) {
-                options.upload.headers['X-CSRF-TOKEN'] = token;
-            }
-            if (!options.upload.headers['X-Requested-With']) {
-                options.upload.headers['X-Requested-With'] = 'XMLHttpRequest';
+            var sameOrigin = isSameOriginUrl(options.upload.url);
+            var baseHeaders = cloneOptions(options.upload.headers || {});
+            var userSetHeaders = options.upload.setHeaders;
+
+            options.upload.setHeaders = function () {
+                var dynamicHeaders = cloneOptions(baseHeaders);
+                if (typeof userSetHeaders === 'function') {
+                    var customHeaders = userSetHeaders();
+                    if (customHeaders && typeof customHeaders === 'object') {
+                        var cKeys = Object.keys(customHeaders);
+                        for (var h = 0; h < cKeys.length; h++) {
+                            dynamicHeaders[cKeys[h]] = customHeaders[cKeys[h]];
+                        }
+                    }
+                }
+                if (sameOrigin) {
+                    var freshToken = getCsrfToken();
+                    if (freshToken && !dynamicHeaders['X-CSRF-TOKEN']) {
+                        dynamicHeaders['X-CSRF-TOKEN'] = freshToken;
+                    }
+                    if (!dynamicHeaders['X-Requested-With']) {
+                        dynamicHeaders['X-Requested-With'] = 'XMLHttpRequest';
+                    }
+                }
+                return dynamicHeaders;
+            };
+
+            if (typeof options.upload.filename !== 'function') {
+                options.upload.filename = sanitizeClientFilename;
             }
 
-            options.upload.filename = sanitizeClientFilename;
+            var userValidate = options.upload.validate;
+            var uploadOptsSnapshot = options.upload;
+            options.upload.validate = function (files) {
+                var preCheck = validateUploadFilesClient(files, uploadOptsSnapshot, i18n);
+                if (typeof preCheck === 'string') {
+                    return preCheck;
+                }
+                if (typeof userValidate === 'function') {
+                    return userValidate(files);
+                }
+                return true;
+            };
 
             var userError = options.upload.error;
             options.upload.error = function (responseText) {
@@ -346,7 +564,7 @@
                 textareaEl.value = val;
                 return;
             }
-            if (entry.ready && entry.vditor && typeof entry.vditor.getValue === 'function') {
+            if (entry.ready && !entry.destroyed && entry.vditor && typeof entry.vditor.getValue === 'function') {
                 try {
                     textareaEl.value = entry.vditor.getValue();
                 } catch (e) {
@@ -372,17 +590,21 @@
         };
 
         var readyStateApplied = false;
+        var userAfter = options.after;
         function applyReadyState() {
             if (!entry.ready || !entry.vditor || readyStateApplied) {
                 return;
             }
             readyStateApplied = true;
+
+            // 若在异步初始化完成前容器已被销毁或移出 DOM，立即补执行销毁防止僵尸实例
+            if (entry.destroyed || !document.body.contains(entry.wrapper)) {
+                safeDestroyVditor(entry.vditor, entry.container);
+                return;
+            }
+
             if (readOnly || disabled) {
-                try {
-                    entry.vditor.disabled();
-                } catch (e) {
-                    // 忽略异常
-                }
+                applyReadOnlyLock(entry);
             }
             if (themeMode === 'auto') {
                 applyThemeToEditor(entry, isDarkMode());
@@ -393,7 +615,6 @@
             }
         }
 
-        var userAfter = options.after;
         options.after = function () {
             entry.ready = true;
             applyReadyState();
@@ -403,12 +624,20 @@
         wrapperEl._dcatVditor = entry.vditor;
         applyReadyState();
 
-        // 捕获阶段监听 form submit，确保在 Dcat ajaxSubmit 序列化字段前完成最新内容同步
+        // 1) 原生 submit 捕获监听 + 2) jquery.form ajaxSubmit 的 form-pre-serialize 监听
+        // 确保普通表单、DialogForm、Dcat.Form 在 800ms undoDelay 窗口内提交也不会丢失内容
         if (entry.form) {
             entry.onSubmitCapture = function () {
                 syncToTextarea();
             };
             entry.form.addEventListener('submit', entry.onSubmitCapture, true);
+
+            if (window.jQuery) {
+                entry.onPreSerialize = function () {
+                    syncToTextarea();
+                };
+                window.jQuery(entry.form).on('form-pre-serialize.dcatVditor', entry.onPreSerialize);
+            }
         }
 
         // Modal 弹窗完全展开后触发布局重绘
@@ -450,15 +679,34 @@
         }
 
         config = config || {};
+
+        // 幂等去重：同一 wrapperEl 重复调用时不重复压入数组
+        var existing = null;
+        for (var i = 0; i < previewInstances.length; i++) {
+            if (previewInstances[i].wrapper === wrapperEl) {
+                existing = previewInstances[i];
+                break;
+            }
+        }
+
+        if (existing) {
+            existing.target = targetEl;
+            existing.markdown = sourceEl.value || '';
+            existing.options = cloneOptions(config.options || {});
+            existing.themeMode = config.themeMode || 'auto';
+            renderPreviewEntry(existing, isDarkMode(), true);
+            return;
+        }
+
         var entry = {
             wrapper: wrapperEl,
             target: targetEl,
             markdown: sourceEl.value || '',
-            options: clonePlainObject(config.options || {}),
+            options: cloneOptions(config.options || {}),
             themeMode: config.themeMode || 'auto'
         };
 
-        renderPreviewEntry(entry, isDarkMode());
+        renderPreviewEntry(entry, isDarkMode(), false);
         previewInstances.push(entry);
     }
 
@@ -471,10 +719,16 @@
         getInstances: function () {
             return instances.slice();
         },
+        getPreviewInstances: function () {
+            return previewInstances.slice();
+        },
         _internal: {
             sanitizeClientFilename: sanitizeClientFilename,
             parseUploadErrorMessage: parseUploadErrorMessage,
-            isDarkMode: isDarkMode
+            validateUploadFilesClient: validateUploadFilesClient,
+            isSameOriginUrl: isSameOriginUrl,
+            isDarkMode: isDarkMode,
+            escapeHtml: escapeHtml
         }
     };
 })(window, document);

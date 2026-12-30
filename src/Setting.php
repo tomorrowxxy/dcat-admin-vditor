@@ -4,6 +4,7 @@ namespace Ugeek\DcatAdminVditor;
 
 use Dcat\Admin\Extend\Setting as Form;
 use InvalidArgumentException;
+use Ugeek\DcatAdminVditor\Form\Field\Vditor as FormVditor;
 use Ugeek\DcatAdminVditor\Support\FileValidator;
 
 class Setting extends Form
@@ -104,7 +105,7 @@ class Setting extends Form
     }
 
     /**
-     * 处理配置保存请求，捕获参数校验异常并转为友好的 Dcat 错误提示。
+     * 委托父类处理配置保存，捕获参数校验异常并转为友好的 Dcat 错误提示。
      *
      * @param  array  $input
      * @return \Dcat\Admin\Http\JsonResponse
@@ -112,14 +113,10 @@ class Setting extends Form
     public function handle(array $input)
     {
         try {
-            $formatted = $this->formatInput($input);
+            return parent::handle($input);
         } catch (InvalidArgumentException $e) {
             return $this->response()->error($e->getMessage());
         }
-
-        $this->extension()->config($formatted);
-
-        return $this->response()->success(trans('admin.save_succeeded'))->refresh();
     }
 
     /**
@@ -133,22 +130,50 @@ class Setting extends Form
         $cdn = trim((string) ($input['cdn'] ?? ''));
         if ($cdn !== '') {
             $cdn = VditorServiceProvider::normalizeCdn($cdn);
-            $isRelative = strpos($cdn, '/') === 0 && strpos($cdn, '//') !== 0;
-            $isHttpUrl = (bool) preg_match('#^https?://#i', $cdn) && filter_var($cdn, FILTER_VALIDATE_URL) !== false;
-            if (! $isRelative && ! $isHttpUrl) {
+            $isSafeRelative = (bool) preg_match('#^/(?!/)[A-Za-z0-9._~/-]*\z#', $cdn)
+                && strpos($cdn, '..') === false;
+            $isSafeHttpUrl = (bool) preg_match('#^https?://#i', $cdn)
+                && ! preg_match('/[\x00-\x20\x7F"\'<>\\\\]/', $cdn)
+                && filter_var($cdn, FILTER_VALIDATE_URL) !== false;
+            if (! $isSafeRelative && ! $isSafeHttpUrl) {
                 throw new InvalidArgumentException($this->trans('vditor.invalid_cdn'));
             }
         }
         $input['cdn'] = $cdn;
 
+        $disk = trim((string) ($input['upload_disk'] ?? ''));
+        if ($disk !== '' && function_exists('config')) {
+            $disks = (array) config('filesystems.disks', []);
+            if (! empty($disks) && ! array_key_exists($disk, $disks)) {
+                throw new InvalidArgumentException($this->trans('vditor.upload_invalid_disk'));
+            }
+        }
+        $input['upload_disk'] = $disk;
+
         $dir = trim((string) ($input['upload_directory'] ?? ''));
-        $input['upload_directory'] = FileValidator::sanitizeDirectory($dir !== '' ? $dir : 'vditor/images');
+        try {
+            $input['upload_directory'] = FileValidator::sanitizeDirectory($dir !== '' ? $dir : 'vditor/images');
+        } catch (InvalidArgumentException $e) {
+            throw new InvalidArgumentException($this->trans('vditor.invalid_upload_directory'));
+        }
 
         $extensions = FileValidator::normalizeAllowedExtensions($input['upload_extensions'] ?? '');
         $input['upload_extensions'] = implode(',', $extensions);
 
-        $input['height'] = max(180, (int) ($input['height'] ?? 460));
-        $input['upload_max_size'] = max(1, min(100, (int) ($input['upload_max_size'] ?? 10)));
+        $rawHeight = $input['height'] ?? '';
+        $height = ($rawHeight === '' || $rawHeight === null) ? 460 : (int) $rawHeight;
+        $input['height'] = max(180, min(2000, $height));
+
+        $rawMaxSize = $input['upload_max_size'] ?? '';
+        $maxSize = ($rawMaxSize === '' || $rawMaxSize === null) ? 10 : (int) $rawMaxSize;
+        $input['upload_max_size'] = max(1, min(100, $maxSize));
+
+        foreach (['toolbar_pin' => true, 'counter' => true, 'outline' => false, 'sanitize' => true, 'upload_enable' => true] as $switchKey => $defaultBool) {
+            if (array_key_exists($switchKey, $input)) {
+                $boolVal = filter_var($input[$switchKey], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+                $input[$switchKey] = ($boolVal ?? $defaultBool) ? 1 : 0;
+            }
+        }
 
         $extra = trim((string) ($input['extra_options'] ?? ''));
         if ($extra !== '') {
@@ -157,8 +182,13 @@ class Setting extends Form
             if (! is_array($decoded) || $isList || json_last_error() !== JSON_ERROR_NONE) {
                 throw new InvalidArgumentException($this->trans('vditor.invalid_extra_options'));
             }
+            $sanitizedExtra = FormVditor::sanitizeExtraOptions($decoded);
+            $input['extra_options'] = empty($sanitizedExtra)
+                ? ''
+                : (string) json_encode($sanitizedExtra, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        } else {
+            $input['extra_options'] = '';
         }
-        $input['extra_options'] = $extra;
 
         return $input;
     }

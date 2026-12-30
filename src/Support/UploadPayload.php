@@ -5,14 +5,19 @@ namespace Ugeek\DcatAdminVditor\Support;
 use RuntimeException;
 
 /**
- * 上传上下文 HMAC 签名与验签工具，防止客户端篡改 disk / dir / max_size / extensions 等敏感参数。
+ * 上传上下文 HMAC 签名与验签工具，防止客户端篡改 disk / dir / max_size / extensions 及跨用户重放。
  */
 class UploadPayload
 {
     /**
-     * 默认签名有效期（秒）：12 小时。
+     * 默认签名有效期（秒）：4 小时。
      */
-    const DEFAULT_TTL = 43200;
+    const DEFAULT_TTL = 14400;
+
+    /**
+     * 密钥域分离上下文标识。
+     */
+    const KEY_DERIVATION_CONTEXT = 'dcat-admin-vditor:upload-payload:v1';
 
     /**
      * 生成带 HMAC-SHA256 签名的上传载荷令牌。
@@ -37,8 +42,9 @@ class UploadPayload
             throw new RuntimeException('Failed to encode upload payload.');
         }
 
+        $derivedKey = self::deriveKey($secret);
         $encodedPayload = self::base64UrlEncode($json);
-        $signature = self::base64UrlEncode(hash_hmac('sha256', $encodedPayload, $secret, true));
+        $signature = self::base64UrlEncode(hash_hmac('sha256', $encodedPayload, $derivedKey, true));
 
         return $encodedPayload.'.'.$signature;
     }
@@ -67,7 +73,8 @@ class UploadPayload
             return null;
         }
 
-        $expectedSignature = self::base64UrlEncode(hash_hmac('sha256', $encodedPayload, $secret, true));
+        $derivedKey = self::deriveKey($secret);
+        $expectedSignature = self::base64UrlEncode(hash_hmac('sha256', $encodedPayload, $derivedKey, true));
         if (! hash_equals($expectedSignature, $encodedSignature)) {
             return null;
         }
@@ -91,7 +98,7 @@ class UploadPayload
     }
 
     /**
-     * 解析应用签名密钥（兼容 Laravel 的 base64: 前缀）。
+     * 解析应用签名密钥（兼容 Laravel 的 base64: 前缀，解码失败或为空时直接抛异常）。
      *
      * @param  string|null  $appKey
      * @return string
@@ -102,12 +109,14 @@ class UploadPayload
             $appKey = (string) config('app.key', '');
         }
 
-        $appKey = (string) $appKey;
+        $appKey = trim((string) $appKey);
         if (strpos($appKey, 'base64:') === 0) {
             $decoded = base64_decode(substr($appKey, 7), true);
-            if ($decoded !== false && $decoded !== '') {
-                return $decoded;
+            if ($decoded === false || $decoded === '') {
+                throw new RuntimeException('Laravel app.key base64 value is invalid; cannot sign Vditor upload payload.');
             }
+
+            return $decoded;
         }
 
         if ($appKey === '') {
@@ -115,6 +124,17 @@ class UploadPayload
         }
 
         return $appKey;
+    }
+
+    /**
+     * 域分离派生子密钥，避免直接复用 Laravel 原始 app.key。
+     *
+     * @param  string  $secret
+     * @return string
+     */
+    protected static function deriveKey(string $secret): string
+    {
+        return hash_hmac('sha256', self::KEY_DERIVATION_CONTEXT, $secret, true);
     }
 
     /**

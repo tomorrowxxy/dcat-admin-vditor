@@ -104,11 +104,14 @@ class FileValidatorTest extends TestCase
         $ok = FileValidator::validate($cleanSvg, ['svg', 'png'], 1024 * 1024);
         $this->assertSame('svg', $ok['extension']);
 
-        // 显式允许 svg 时，含 script / onload / 实体编码 / foreignObject / XXE 的恶意 svg 依然必须拦截
+        // 显式允许 svg 时，含 script / onload / 命名空间前缀 / 空白实体协议 / foreignObject / XXE / SMIL 的恶意 svg 均必须拦截
         $maliciousSvgs = [
             '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/2000/svg"><x:script>alert(1)</x:script></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><a xlink:href="java&#x09;script:alert(1)"><rect width="10" height="10"/></a></svg>',
             '<svg xmlns="http://www.w3.org/2000/svg"><a xlink:href="&#106;avascript:alert(1)"><rect width="10" height="10"/></a></svg>',
             '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><iframe srcdoc="x"></iframe></foreignObject></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="onbegin" to="alert(1)"/></svg>',
             '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&xxe;</svg>',
             '<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
         ];
@@ -163,6 +166,8 @@ class FileValidatorTest extends TestCase
             'vditor/../../../etc',
             'foo\\..\\bar',
             "vditor/images\0.png",
+            "images\n/sub",
+            "images\r\n/sub",
             'vditor/bad dir',
             'vditor/;rm -rf',
         ];
@@ -179,7 +184,7 @@ class FileValidatorTest extends TestCase
 
     public function testNormalizeAllowedExtensionsStripsDangerousTypes(): void
     {
-        $normalized = FileValidator::normalizeAllowedExtensions('PNG, .jpg, php, phtml, html, js, webp, .htaccess');
+        $normalized = FileValidator::normalizeAllowedExtensions('PNG, .jpg, php, phtml, html, js, svgz, xml, xsl, webp, .htaccess');
         $this->assertSame(['png', 'jpg', 'webp'], $normalized);
 
         // 全部为高危类型时回退到安全默认白名单

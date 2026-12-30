@@ -2,12 +2,14 @@
 
 namespace Ugeek\DcatAdminVditor\Form\Field;
 
+use Closure;
 use Dcat\Admin\Form\Field;
 use Dcat\Admin\Support\Helper;
+use Throwable;
+use Ugeek\DcatAdminVditor\Http\Controllers\UploadController;
 use Ugeek\DcatAdminVditor\Support\FileValidator;
 use Ugeek\DcatAdminVditor\Support\UploadPayload;
 use Ugeek\DcatAdminVditor\VditorServiceProvider;
-use Throwable;
 
 /**
  * Dcat Admin Vditor 4.x Markdown 表单字段。
@@ -20,6 +22,16 @@ class Vditor extends Field
      * @var string
      */
     protected $view = 'ugeek.dcat-admin-vditor::form.vditor';
+
+    /**
+     * Vditor 4.0.1 内置支持的精确语言枚举（不在此集合内 Vditor 会抛 options.lang error）。
+     *
+     * @var array
+     */
+    const SUPPORTED_LOCALES = [
+        'de_DE', 'en_US', 'es_ES', 'fr_FR', 'ja_JP', 'ko_KR',
+        'pt_BR', 'ru_RU', 'sv_SE', 'vi_VN', 'zh_CN', 'zh_TW',
+    ];
 
     /**
      * Laravel locale 到 Vditor 4.0.1 内置语言包的映射表。
@@ -65,6 +77,13 @@ class Vditor extends Field
     protected $options = [];
 
     /**
+     * 延迟到构建配置阶段求值的 options 闭包列表（确保 fill($data) 与 composing() 已完成）。
+     *
+     * @var Closure[]
+     */
+    protected $optionClosures = [];
+
+    /**
      * @var string|null
      */
     protected $disk;
@@ -105,18 +124,21 @@ class Vditor extends Field
     protected $themeMode;
 
     /**
-     * 深度合并 Vditor 配置项：关联数组递归合并，顺序列表数组整体替换。
+     * 深度合并 Vditor 配置项：关联数组递归合并，顺序列表数组整体替换，保留 '' 与 null。
      *
-     * @param  array  $options
+     * @param  array|Closure  $options
      * @return $this
      */
     public function options($options = [])
     {
-        if ($options instanceof \Closure) {
-            $options = $options->call($this->data(), $this->value());
+        if ($options instanceof Closure) {
+            $this->optionClosures[] = $options;
+
+            return $this;
         }
 
-        $this->options = self::mergeOptionsDeep($this->options, Helper::array($options));
+        $array = is_array($options) ? $options : Helper::array($options, false);
+        $this->options = self::mergeOptionsDeep($this->options, $array);
 
         return $this;
     }
@@ -400,6 +422,70 @@ class Vditor extends Field
     }
 
     /**
+     * 过滤后台 Setting.extra_options 中的安全敏感键，防止覆写 CDN、上传/预览接口或关闭 XSS 净化。
+     *
+     * @param  array  $extra
+     * @return array
+     */
+    public static function sanitizeExtraOptions(array $extra): array
+    {
+        unset($extra['cdn']);
+
+        if (isset($extra['upload']) && is_array($extra['upload'])) {
+            unset(
+                $extra['upload']['url'],
+                $extra['upload']['linkToImgUrl'],
+                $extra['upload']['headers'],
+                $extra['upload']['extraData'],
+                $extra['upload']['withCredentials']
+            );
+            if (empty($extra['upload'])) {
+                unset($extra['upload']);
+            }
+        }
+
+        if (isset($extra['preview']) && is_array($extra['preview'])) {
+            unset($extra['preview']['url']);
+            if (isset($extra['preview']['markdown']) && is_array($extra['preview']['markdown'])) {
+                unset($extra['preview']['markdown']['sanitize']);
+                if (empty($extra['preview']['markdown'])) {
+                    unset($extra['preview']['markdown']);
+                }
+            }
+            if (empty($extra['preview'])) {
+                unset($extra['preview']);
+            }
+        }
+
+        if (isset($extra['toolbar']) && is_array($extra['toolbar'])) {
+            $extra['toolbar'] = self::stripToolbarCustomIcons($extra['toolbar']);
+        }
+
+        return $extra;
+    }
+
+    /**
+     * 移除 extra_options.toolbar 中可写入 innerHTML 的自定义 icon HTML。
+     *
+     * @param  array  $toolbar
+     * @return array
+     */
+    protected static function stripToolbarCustomIcons(array $toolbar): array
+    {
+        foreach ($toolbar as $idx => $item) {
+            if (is_array($item)) {
+                unset($item['icon']);
+                if (isset($item['toolbar']) && is_array($item['toolbar'])) {
+                    $item['toolbar'] = self::stripToolbarCustomIcons($item['toolbar']);
+                }
+                $toolbar[$idx] = $item;
+            }
+        }
+
+        return $toolbar;
+    }
+
+    /**
      * 构建最终传递给前端的完整 Vditor 配置数组。
      *
      * @return array
@@ -444,12 +530,9 @@ class Vditor extends Field
                 ],
                 'theme' => [
                     'current' => $themeMode === 'dark' ? 'dark' : 'light',
-                    'path'    => $cdn.'/dist/css/content-theme',
                 ],
             ],
-            'hint' => [
-                'emojiPath' => $cdn.'/dist/images/emoji',
-            ],
+            'hint' => [],
         ];
 
         if ($themeMode === 'dark') {
@@ -458,29 +541,42 @@ class Vditor extends Field
             $defaults['theme'] = 'classic';
         }
 
-        // 合并扩展 Setting 中的高级 JSON 配置
+        // 合并扩展 Setting 中的高级 JSON 配置（先剥离安全敏感键）
         $extraJson = trim((string) $this->setting('extra_options', ''));
         if ($extraJson !== '') {
             $extraDecoded = json_decode($extraJson, true);
             if (is_array($extraDecoded)) {
-                $defaults = self::mergeOptionsDeep($defaults, $extraDecoded);
+                $defaults = self::mergeOptionsDeep($defaults, self::sanitizeExtraOptions($extraDecoded));
             }
         }
 
-        // 合并字段级自定义配置
-        $merged = self::mergeOptionsDeep($defaults, $this->options);
+        // 合并字段级静态与延迟闭包配置
+        $fieldOptions = $this->resolveFieldOptions();
+        $merged = self::mergeOptionsDeep($defaults, $fieldOptions);
 
-        // 若字段级传入 lang='auto'，自动解析为实际语言代码
-        if (($merged['lang'] ?? 'auto') === 'auto') {
-            $merged['lang'] = self::resolveLocale('auto');
+        // 统一规范化最终 CDN，并同步派生未显式覆盖的 theme.path / emojiPath
+        $finalCdn = VditorServiceProvider::normalizeCdn((string) ($merged['cdn'] ?? $cdn));
+        if ($finalCdn === '') {
+            $finalCdn = $cdn;
         }
+        $merged['cdn'] = $finalCdn;
+
+        if (! isset($merged['preview']['theme']['path']) || $merged['preview']['theme']['path'] === '') {
+            $merged['preview']['theme']['path'] = $finalCdn.'/dist/css/content-theme';
+        }
+        if (! isset($merged['hint']['emojiPath']) || $merged['hint']['emojiPath'] === '') {
+            $merged['hint']['emojiPath'] = $finalCdn.'/dist/images/emoji';
+        }
+
+        // 强制将语言映射为 Vditor 4.0.1 精确支持的 12 种语言枚举，避免抛 options.lang error
+        $merged['lang'] = self::resolveLocale((string) ($merged['lang'] ?? 'auto'));
 
         // 若设置的数字高度小于默认 minHeight 且未单独覆盖 minHeight，自动收敛 minHeight 使高度生效
         if (
             isset($merged['height'], $merged['minHeight'])
             && is_numeric($merged['height'])
             && is_numeric($merged['minHeight'])
-            && ! array_key_exists('minHeight', $this->options)
+            && ! array_key_exists('minHeight', $fieldOptions)
             && (int) $merged['height'] < (int) $merged['minHeight']
         ) {
             $merged['minHeight'] = (int) $merged['height'];
@@ -493,19 +589,33 @@ class Vditor extends Field
     }
 
     /**
-     * 渲染表单字段。
+     * 在 composing() 之后组装模板变量，确保 composing 回调修改生效且多次渲染幂等。
      *
-     * @return \Illuminate\Contracts\View\Factory|\Illuminate\View\View|string
+     * @return array
      */
-    public function render()
+    public function defaultVariables(): array
     {
-        $this->addElementClass('dcat-vditor-field');
-
         $isReadonly = ! empty($this->attributes['readonly']);
         $isDisabled = ! empty($this->attributes['disabled']);
-        unset($this->attributes['readonly'], $this->attributes['disabled'], $this->attributes['required']);
-        $themeMode = $this->resolveThemeMode();
 
+        // 暂存并在生成外层容器属性时剔除不应挂在 <div> 上的表单控件属性
+        $saved = [];
+        foreach (['readonly', 'disabled', 'required'] as $attrKey) {
+            if (array_key_exists($attrKey, $this->attributes)) {
+                $saved[$attrKey] = $this->attributes[$attrKey];
+                unset($this->attributes[$attrKey]);
+            }
+        }
+
+        try {
+            $variables = parent::defaultVariables();
+        } finally {
+            foreach ($saved as $attrKey => $attrVal) {
+                $this->attributes[$attrKey] = $attrVal;
+            }
+        }
+
+        $themeMode = $this->resolveThemeMode();
         $vditorConfig = [
             'options'   => $this->buildVditorOptions(),
             'themeMode' => $themeMode,
@@ -516,20 +626,60 @@ class Vditor extends Field
                 'sessionExpired'     => $this->extTrans('session_expired', 'Session expired, please refresh the page and try again.'),
                 'uploadSignatureErr' => $this->extTrans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
                 'fileTooLarge'       => $this->extTrans('file_too_large', 'File is too large.'),
+                'fileTypeNotAllowed' => $this->extTrans('file_type_not_allowed', 'File type is not allowed.'),
             ],
         ];
 
-        $this->addVariables([
-            'vditorConfigJson' => self::encodeSafeJson($vditorConfig),
-            'isDisabled'       => $isDisabled,
-            'assetAlias'       => '@ugeek.dcat-admin-vditor',
-        ]);
+        $variables['vditorConfigJson'] = self::encodeSafeJson($vditorConfig);
+        $variables['isDisabled'] = $isDisabled;
+        $variables['assetAlias'] = VditorServiceProvider::resolveAssetAlias();
+
+        return $variables;
+    }
+
+    /**
+     * 渲染表单字段。
+     *
+     * @return \Illuminate\Contracts\View\Factory|\Illuminate\View\View|string
+     */
+    public function render()
+    {
+        $this->addElementClass('dcat-vditor-field');
 
         return parent::render();
     }
 
     /**
-     * 组装安全的上传配置（内置接口自动签发 HMAC 令牌，防止客户端篡改 disk/dir/max_size/extensions）。
+     * 解析字段静态配置及延迟闭包配置。
+     *
+     * @return array
+     */
+    protected function resolveFieldOptions(): array
+    {
+        $resolved = $this->options;
+        if (empty($this->optionClosures)) {
+            return $resolved;
+        }
+
+        $bindTarget = $this;
+        if (method_exists($this, 'data')) {
+            $dataObj = $this->data();
+            if (is_object($dataObj)) {
+                $bindTarget = $dataObj;
+            }
+        }
+
+        foreach ($this->optionClosures as $closure) {
+            $result = $closure->call($bindTarget, $this->value(), $this);
+            $array = is_array($result) ? $result : Helper::array($result, false);
+            $resolved = self::mergeOptionsDeep($resolved, $array);
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * 组装安全的上传配置（内置接口强制签发绑定用户上下文的 HMAC 令牌，防止客户端篡改与跨用户重放）。
      *
      * @param  array  $options
      * @return array
@@ -561,16 +711,19 @@ class Vditor extends Field
             ? (function_exists('admin_url') ? admin_url('dcat-vditor/upload') : '/admin/dcat-vditor/upload')
             : (function_exists('admin_url') ? admin_url($this->customUploadUrl) : $this->customUploadUrl);
 
+        $isExternalUrl = ! $useBuiltinUrl && (bool) preg_match('#^https?://#i', (string) $this->customUploadUrl);
+
         $upload = [
             'url'             => $url,
             'fieldName'       => 'file[]',
             'multiple'        => true,
             'max'             => $maxSizeBytes,
             'accept'          => FileValidator::toAcceptString($allowedExtensions),
-            'withCredentials' => true,
+            'withCredentials' => ! $isExternalUrl,
             'extraData'       => [],
         ];
 
+        $builtinToken = null;
         if ($useBuiltinUrl) {
             $disk = $this->disk !== null && $this->disk !== ''
                 ? $this->disk
@@ -582,20 +735,35 @@ class Vditor extends Field
 
             $dir = FileValidator::sanitizeDirectory($dir);
 
-            $upload['extraData']['_vditor_payload'] = UploadPayload::sign([
-                'disk'         => $disk,
-                'dir'          => $dir,
-                'max_size'     => $maxSizeBytes,
-                'extensions'   => $allowedExtensions,
-                'force_enable' => $this->uploadEnabled === true,
-            ], UploadPayload::resolveSecret());
+            $payloadData = [
+                'disk'       => $disk,
+                'dir'        => $dir,
+                'max_size'   => $maxSizeBytes,
+                'extensions' => $allowedExtensions,
+                'guard'      => (string) $this->appConfig('admin.auth.guard', 'admin'),
+                'prefix'     => trim((string) $this->appConfig('admin.route.prefix', 'admin'), '/'),
+            ];
+
+            $uid = UploadController::resolveCurrentUserId();
+            if ($uid !== null) {
+                $payloadData['uid'] = $uid;
+            }
+
+            $builtinToken = UploadPayload::sign($payloadData, UploadPayload::resolveSecret());
+            $upload['extraData']['_vditor_payload'] = $builtinToken;
         }
 
         if (isset($options['upload']) && is_array($options['upload'])) {
             $upload = self::mergeOptionsDeep($upload, $options['upload']);
         }
 
-        // 默认不启用 linkToImgUrl，防止无意暴露 SSRF 风险（仅在用户显式配置时保留）
+        // 使用内置接口时，确保签名载荷与地址不被意外覆写
+        if ($useBuiltinUrl && $builtinToken !== null) {
+            $upload['url'] = $url;
+            $upload['extraData']['_vditor_payload'] = $builtinToken;
+        }
+
+        // 默认不启用 linkToImgUrl，防止无意暴露 SSRF 风险（仅在字段代码显式配置时保留）
         if (! isset($upload['linkToImgUrl'])) {
             $upload['linkToImgUrl'] = '';
         }
@@ -663,7 +831,7 @@ class Vditor extends Field
     }
 
     /**
-     * 将应用语言标识映射到 Vditor 4.0.1 支持的语言代码。
+     * 将应用语言标识严格映射到 Vditor 4.0.1 支持的 12 种语言枚举，未知值安全回退 zh_CN。
      *
      * @param  string  $lang
      * @param  string|null  $appLocale
@@ -673,8 +841,15 @@ class Vditor extends Field
     {
         $lang = trim($lang);
         if ($lang !== '' && $lang !== 'auto') {
-            $lower = strtolower($lang);
-            return self::LOCALE_MAP[$lower] ?? $lang;
+            if (in_array($lang, self::SUPPORTED_LOCALES, true)) {
+                return $lang;
+            }
+            $mapped = self::LOCALE_MAP[strtolower($lang)] ?? null;
+            if ($mapped !== null && in_array($mapped, self::SUPPORTED_LOCALES, true)) {
+                return $mapped;
+            }
+
+            return 'zh_CN';
         }
 
         if ($appLocale === null && function_exists('config')) {

@@ -89,4 +89,33 @@ class SettingTest extends TestCase
             'cdn' => '//evil.example.com/vditor',
         ]);
     }
+
+    public function testFormatInputRejectsBackslashRelativeCdnAndStripsDangerousExtraOptions(): void
+    {
+        try {
+            $this->invokeFormatInput(['cdn' => '/\\evil.example.com']);
+            $this->fail('Backslash relative CDN must be rejected.');
+        } catch (InvalidArgumentException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
+        $res = $this->invokeFormatInput([
+            'height'        => 9999,
+            'extra_options' => json_encode([
+                'tab'     => '    ',
+                'cdn'     => 'https://evil.example/vditor',
+                'upload'  => ['url' => 'https://evil.example/steal', 'linkToImgUrl' => 'http://127.0.0.1'],
+                'preview' => ['url' => 'https://evil.example/preview', 'markdown' => ['sanitize' => false, 'toc' => true]],
+            ]),
+        ]);
+
+        $this->assertSame(2000, $res['height']);
+        $decoded = json_decode($res['extra_options'], true);
+        $this->assertSame('    ', $decoded['tab']);
+        $this->assertArrayNotHasKey('cdn', $decoded);
+        $this->assertArrayNotHasKey('upload', $decoded);
+        $this->assertArrayNotHasKey('url', $decoded['preview']);
+        $this->assertArrayNotHasKey('sanitize', $decoded['preview']['markdown']);
+        $this->assertTrue($decoded['preview']['markdown']['toc']);
+    }
 }

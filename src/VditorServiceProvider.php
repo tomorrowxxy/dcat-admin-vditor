@@ -2,7 +2,6 @@
 
 namespace Ugeek\DcatAdminVditor;
 
-use Dcat\Admin\Admin;
 use Dcat\Admin\Extend\ServiceProvider;
 use Dcat\Admin\Form;
 use Dcat\Admin\Show\Field as ShowField;
@@ -37,7 +36,8 @@ class VditorServiceProvider extends ServiceProvider
     ];
 
     /**
-     * 允许已登录后台用户直接调用上传接口，跳过细粒度 RBAC 权限拦截（仍受登录认证与 CSRF、HMAC 签名保护）。
+     * 允许已登录后台用户直接调用上传接口，跳过细粒度 RBAC 权限拦截。
+     * 接口本身受登录认证、CSRF、限流中间件及绑定用户身份的 HMAC 签名载荷保护。
      *
      * @var array
      */
@@ -59,7 +59,7 @@ class VditorServiceProvider extends ServiceProvider
     }
 
     /**
-     * 注册静态资源别名，支持自定义 CDN 地址与 Show 详情页轻量预览资源别名。
+     * 注册静态资源别名，支持自定义绝对 URL 或站点相对路径 CDN。
      */
     protected function aliasAssets()
     {
@@ -90,7 +90,7 @@ class VditorServiceProvider extends ServiceProvider
             return array_map([$this, 'formatAssetFiles'], $files);
         }
 
-        if (is_string($files) && strpos($files, '/') === 0) {
+        if (is_string($files) && strpos($files, '/') === 0 && strpos($files, '//') !== 0) {
             return $files;
         }
 
@@ -118,6 +118,24 @@ class VditorServiceProvider extends ServiceProvider
     }
 
     /**
+     * 获取扩展资源别名（如 @ugeek.dcat-admin-vditor）。
+     *
+     * @return string
+     */
+    public static function resolveAssetAlias(): string
+    {
+        try {
+            $name = static::instance()->getName();
+            if (is_string($name) && $name !== '') {
+                return '@'.$name;
+            }
+        } catch (\Throwable $e) {
+        }
+
+        return '@ugeek.dcat-admin-vditor';
+    }
+
+    /**
      * 获取当前生效的 Vditor CDN 根路径（指向包含 dist/ 的父目录）。
      *
      * @param  string|null  $overrideCdn
@@ -130,9 +148,9 @@ class VditorServiceProvider extends ServiceProvider
             return $custom;
         }
 
-        $name = static::instance()->getName() ?: 'ugeek.dcat-admin-vditor';
+        $alias = static::resolveAssetAlias();
 
-        return rtrim((string) admin_asset('@'.$name.'.path/vditor'), '/');
+        return rtrim((string) admin_asset($alias.'.path/vditor'), '/');
     }
 
     /**

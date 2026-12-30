@@ -2,17 +2,20 @@
 
 namespace Ugeek\DcatAdminVditor\Support;
 
+use DOMDocument;
+use DOMElement;
+use DOMNode;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 /**
  * 后端文件上传安全校验器。
- * 防御任意文件上传、伪造扩展名/MIME、目录穿越、SVG/HTML XSS 载荷及非法文件名注入。
+ * 防御任意文件上传、伪造扩展名/MIME、目录穿越、SVG XSS/XXE 载荷及非法文件名注入。
  */
 class FileValidator
 {
     /**
-     * 默认允许上传的安全图片扩展名（默认不含 svg，避免存储型 XSS）。
+     * 默认允许上传的安全图片扩展名（与 Vditor 4.0.1 内置图片插入后缀保持一致，不含 svg/ico/avif）。
      *
      * @var array
      */
@@ -23,8 +26,6 @@ class FileValidator
         'gif',
         'webp',
         'bmp',
-        'ico',
-        'avif',
     ];
 
     /**
@@ -33,10 +34,11 @@ class FileValidator
      * @var array
      */
     const DANGEROUS_EXTENSIONS = [
-        'php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'pht',
-        'html', 'htm', 'xhtml', 'shtml', 'mhtml',
-        'jsp', 'jspx', 'asp', 'aspx', 'asa', 'asax', 'ashx', 'asmx',
-        'exe', 'bat', 'cmd', 'com', 'sh', 'bash', 'zsh', 'cgi', 'pl', 'py', 'rb',
+        'php', 'phtml', 'phar', 'php1', 'php2', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'pht', 'phpt', 'phtm', 'inc',
+        'html', 'htm', 'xhtml', 'xht', 'shtml', 'mhtml', 'mht', 'hta',
+        'xml', 'xsl', 'xslt', 'svgz',
+        'jsp', 'jspx', 'asp', 'aspx', 'asa', 'asax', 'ashx', 'asmx', 'cfm',
+        'exe', 'bat', 'cmd', 'com', 'sh', 'bash', 'zsh', 'cgi', 'pl', 'py', 'rb', 'scr', 'jnlp', 'swf', 'wasm',
         'dll', 'so', 'msi', 'vbs', 'ps1', 'jar', 'war',
         'js', 'mjs', 'cjs',
         'htaccess', 'htpasswd', 'ini', 'env',
@@ -54,11 +56,18 @@ class FileValidator
         'application/x-httpd-php-source',
         'text/html',
         'application/xhtml+xml',
+        'text/xml',
+        'application/xml',
+        'application/xslt+xml',
         'application/javascript',
         'text/javascript',
         'application/x-javascript',
         'application/x-sh',
         'application/x-shellscript',
+        'text/x-shellscript',
+        'text/x-python',
+        'text/x-perl',
+        'text/x-ruby',
         'application/x-executable',
         'application/x-dosexec',
         'application/x-msdownload',
@@ -78,8 +87,8 @@ class FileValidator
         'webp' => ['image/webp'],
         'bmp'  => ['image/bmp', 'image/x-ms-bmp', 'image/x-windows-bmp'],
         'ico'  => ['image/x-icon', 'image/vnd.microsoft.icon'],
-        'avif' => ['image/avif'],
-        'svg'  => ['image/svg+xml'],
+        'avif' => ['image/avif', 'image/heif'],
+        'svg'  => ['image/svg+xml', 'image/svg'],
         'mp3'  => ['audio/mpeg', 'audio/mp3'],
         'wav'  => ['audio/wav', 'audio/x-wav', 'audio/vnd.wave'],
         'ogg'  => ['audio/ogg', 'video/ogg', 'application/ogg'],
@@ -91,11 +100,11 @@ class FileValidator
         'md'   => ['text/plain', 'text/markdown', 'text/x-markdown'],
         'csv'  => ['text/plain', 'text/csv', 'application/csv'],
         'zip'  => ['application/zip', 'application/x-zip-compressed'],
-        'doc'  => ['application/msword', 'application/octet-stream'],
+        'doc'  => ['application/msword', 'application/cdfv2', 'application/x-ole-storage'],
         'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip'],
-        'xls'  => ['application/vnd.ms-excel', 'application/octet-stream'],
+        'xls'  => ['application/vnd.ms-excel', 'application/cdfv2', 'application/x-ole-storage'],
         'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'],
-        'ppt'  => ['application/vnd.ms-powerpoint', 'application/octet-stream'],
+        'ppt'  => ['application/vnd.ms-powerpoint', 'application/cdfv2', 'application/x-ole-storage'],
         'pptx' => ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip'],
     ];
 
@@ -107,7 +116,18 @@ class FileValidator
     const RASTER_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
 
     /**
-     * 净化并校验上传子目录，防止目录穿越与非法路径注入。
+     * SVG 禁止出现的高危元素名（小写，校验时忽略 XML 命名空间前缀）。
+     *
+     * @var array
+     */
+    const SVG_FORBIDDEN_TAGS = [
+        'script', 'foreignobject', 'iframe', 'object', 'embed', 'applet',
+        'handler', 'animate', 'animatemotion', 'animatetransform', 'set',
+        'use', 'link', 'meta', 'base', 'style',
+    ];
+
+    /**
+     * 净化并校验上传子目录，防止目录穿越、换行符注入与非法路径字符。
      *
      * @param  string|null  $directory
      * @param  string  $default
@@ -120,7 +140,7 @@ class FileValidator
             $directory = $default;
         }
 
-        if (strpos($directory, "\0") !== false) {
+        if (strpos($directory, "\0") !== false || preg_match('/[\r\n]/', $directory)) {
             throw new InvalidArgumentException('Invalid upload directory.');
         }
 
@@ -137,7 +157,8 @@ class FileValidator
                 throw new InvalidArgumentException('Directory traversal is not allowed.');
             }
 
-            if (! preg_match('/^[A-Za-z0-9_-]+$/', $segment)) {
+            // 使用 \z 严格锚定字符串结尾，避免 PCRE $ 匹配尾随换行符
+            if (! preg_match('/^[A-Za-z0-9_-]+\z/', $segment)) {
                 throw new InvalidArgumentException('Upload directory contains unsupported characters.');
             }
 
@@ -170,7 +191,7 @@ class FileValidator
         $result = [];
         foreach ($extensions as $ext) {
             $ext = strtolower(ltrim(trim((string) $ext), '.'));
-            if ($ext === '' || ! preg_match('/^[a-z0-9]+$/', $ext)) {
+            if ($ext === '' || ! preg_match('/^[a-z0-9]+\z/', $ext)) {
                 continue;
             }
             if (in_array($ext, self::DANGEROUS_EXTENSIONS, true)) {
@@ -226,7 +247,7 @@ class FileValidator
         $allowedExtensions = self::normalizeAllowedExtensions($allowedExtensions);
         $clientExt = strtolower(trim((string) $file->getClientOriginalExtension()));
 
-        if ($clientExt === '' || ! preg_match('/^[a-z0-9]{1,20}$/', $clientExt) || in_array($clientExt, self::DANGEROUS_EXTENSIONS, true)) {
+        if ($clientExt === '' || ! preg_match('/^[a-z0-9]{1,20}\z/', $clientExt) || in_array($clientExt, self::DANGEROUS_EXTENSIONS, true)) {
             throw new InvalidArgumentException('File type is not allowed.');
         }
 
@@ -249,6 +270,11 @@ class FileValidator
                 $safeMime = preg_replace('/[^a-z0-9\/\.\+\-]/', '', $mime);
                 throw new InvalidArgumentException("File content MIME [{$safeMime}] does not match extension [.{$clientExt}].");
             }
+        } else {
+            // 未在映射表登记的自定义扩展名，严禁伪装为 SVG 或宽泛二进制流
+            if (in_array($mime, ['image/svg+xml', 'image/svg', 'application/octet-stream'], true)) {
+                throw new InvalidArgumentException('Detected unsupported file MIME type.');
+            }
         }
 
         // 对常见位图文件校验真实图像头部尺寸，防止伪造图片后缀上传恶意文本
@@ -259,29 +285,95 @@ class FileValidator
             }
         }
 
-        // 若显式放开 SVG 上传，深度检测并拦截脚本、事件处理器、危险标签、实体/XSL 注入与危险 URI 协议
+        // 若显式放开 SVG 上传，使用 DOMDocument 严格解析与深度安全校验
         if ($clientExt === 'svg') {
-            $svgContent = (string) @file_get_contents($realPath);
-            $decodedSvg = html_entity_decode($svgContent, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-            $checkTargets = [$svgContent, $decodedSvg];
-            $svgDangerPattern = '/<\s*(script|foreignObject|iframe|object|embed|applet|handler)\b'
-                .'|<!\s*(ENTITY|DOCTYPE)\b'
-                .'|<\?\s*xml-stylesheet\b'
-                .'|\bon[a-z]+\s*='
-                .'|(?:java|vb)script\s*:'
-                .'|data\s*:\s*(?:text\/html|image\/svg)/i';
-
-            foreach ($checkTargets as $target) {
-                if (preg_match($svgDangerPattern, $target)) {
-                    throw new InvalidArgumentException('SVG file contains potentially unsafe script content.');
-                }
-            }
+            self::validateSvgFile($realPath);
         }
 
         return [
             'extension' => $clientExt,
             'mime'      => $mime,
         ];
+    }
+
+    /**
+     * 使用 DOMDocument 严格校验 SVG：拦截 XML 实体/DOCTYPE/XSL、命名空间前缀绕过、高危标签、事件属性与空白实体协议绕过。
+     *
+     * @param  string  $realPath
+     * @return void
+     */
+    protected static function validateSvgFile(string $realPath): void
+    {
+        $svgContent = (string) @file_get_contents($realPath);
+        if ($svgContent === '') {
+            throw new InvalidArgumentException('SVG file is empty.');
+        }
+
+        // 先在原文层拦截 DOCTYPE / ENTITY / xml-stylesheet，杜绝 XXE 与 XSL 注入
+        if (preg_match('/<!\s*(?:DOCTYPE|ENTITY)\b|<\?\s*xml-stylesheet\b/i', $svgContent)) {
+            throw new InvalidArgumentException('SVG file contains disallowed XML declarations.');
+        }
+
+        $dom = new DOMDocument();
+        $prevUseErrors = libxml_use_internal_errors(true);
+        $loaded = $dom->loadXML($svgContent, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseErrors);
+
+        if (! $loaded || ! $dom->documentElement || strtolower((string) $dom->documentElement->localName) !== 'svg') {
+            throw new InvalidArgumentException('Invalid SVG XML structure.');
+        }
+
+        self::inspectSvgNode($dom->documentElement);
+    }
+
+    /**
+     * 递归遍历 SVG DOM 树，检查所有元素名（去命名空间前缀）、属性名与规范化后的属性值。
+     *
+     * @param  DOMNode  $node
+     * @return void
+     */
+    protected static function inspectSvgNode(DOMNode $node): void
+    {
+        if ($node->nodeType === XML_PI_NODE || $node->nodeType === XML_DOCUMENT_TYPE_NODE) {
+            throw new InvalidArgumentException('SVG file contains disallowed XML node.');
+        }
+
+        if ($node instanceof DOMElement) {
+            $localName = strtolower((string) $node->localName);
+            if (in_array($localName, self::SVG_FORBIDDEN_TAGS, true)) {
+                throw new InvalidArgumentException('SVG file contains potentially unsafe element.');
+            }
+
+            if ($node->hasAttributes()) {
+                foreach ($node->attributes as $attr) {
+                    $attrLocalName = strtolower((string) $attr->localName);
+                    if (strpos($attrLocalName, 'on') === 0) {
+                        throw new InvalidArgumentException('SVG file contains potentially unsafe event handler.');
+                    }
+
+                    // 解码实体并剔除 ASCII 控制字符和空白后检查危险协议（防范 java&#x09;script: 等绕过）
+                    $decodedVal = html_entity_decode((string) $attr->value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                    $compactVal = strtolower((string) preg_replace('/[\x00-\x20\x7F]+/', '', $decodedVal));
+                    if (
+                        strpos($compactVal, 'javascript:') !== false
+                        || strpos($compactVal, 'vbscript:') !== false
+                        || strpos($compactVal, 'data:text/html') !== false
+                        || strpos($compactVal, 'data:image/svg') !== false
+                        || strpos($compactVal, 'data:application/xhtml') !== false
+                        || strpos($compactVal, 'data:text/xml') !== false
+                    ) {
+                        throw new InvalidArgumentException('SVG file contains potentially unsafe URI protocol.');
+                    }
+                }
+            }
+        }
+
+        if ($node->hasChildNodes()) {
+            foreach ($node->childNodes as $child) {
+                self::inspectSvgNode($child);
+            }
+        }
     }
 
     /**
@@ -307,21 +399,25 @@ class FileValidator
             return $ext !== '' ? $base.'.'.$ext : $base;
         }
 
-        // 截断过长文件名（保留扩展名）
-        if (mb_strlen($name, 'UTF-8') > 100) {
-            $dotPos = mb_strrpos($name, '.', 0, 'UTF-8');
-            if ($dotPos !== false && $dotPos > 0) {
-                $suffix = mb_substr($name, $dotPos, null, 'UTF-8');
-                $prefix = mb_substr($name, 0, max(1, 100 - mb_strlen($suffix, 'UTF-8')), 'UTF-8');
-                $name = $prefix.$suffix;
-            } else {
-                $name = mb_substr($name, 0, 100, 'UTF-8');
-            }
+        // 确保展示文件名以真实安全扩展名结尾（Vditor 依赖 succMap 键后缀判断插入 <img> / <audio> / <a>）
+        if ($ext !== '' && ! preg_match('/\.'.preg_quote($ext, '/').'\z/i', $name)) {
+            $name .= '.'.$ext;
         }
 
-        // 确保展示文件名以真实安全扩展名结尾（Vditor 依赖 succMap 键后缀判断插入 <img> / <audio> / <a>）
-        if ($ext !== '' && ! preg_match('/\.'.preg_quote($ext, '/').'$/i', $name)) {
-            $name .= '.'.$ext;
+        // 截断过长文件名，确保最终长度严格不超过 100 字符（兼容无 ext-mbstring 环境）
+        if (self::strLen($name) > 100) {
+            $dotPos = self::strRpos($name, '.');
+            if ($dotPos !== false && $dotPos > 0) {
+                $suffix = self::strSub($name, $dotPos);
+                if (self::strLen($suffix) <= 21) {
+                    $prefix = self::strSub($name, 0, max(1, 100 - self::strLen($suffix)));
+                    $name = $prefix.$suffix;
+                } else {
+                    $name = self::strSub($name, 0, 100);
+                }
+            } else {
+                $name = self::strSub($name, 0, 100);
+            }
         }
 
         return $name;
@@ -338,5 +434,39 @@ class FileValidator
         $ext = strtolower(ltrim(trim($extension), '.'));
 
         return date('YmdHis').'_'.bin2hex(random_bytes(8)).($ext !== '' ? '.'.$ext : '');
+    }
+
+    /**
+     * @param  string  $str
+     * @return int
+     */
+    protected static function strLen(string $str): int
+    {
+        return function_exists('mb_strlen') ? mb_strlen($str, 'UTF-8') : strlen($str);
+    }
+
+    /**
+     * @param  string  $haystack
+     * @param  string  $needle
+     * @return int|false
+     */
+    protected static function strRpos(string $haystack, string $needle)
+    {
+        return function_exists('mb_strrpos') ? mb_strrpos($haystack, $needle, 0, 'UTF-8') : strrpos($haystack, $needle);
+    }
+
+    /**
+     * @param  string  $str
+     * @param  int  $start
+     * @param  int|null  $length
+     * @return string
+     */
+    protected static function strSub(string $str, int $start, ?int $length = null): string
+    {
+        if (function_exists('mb_substr')) {
+            return mb_substr($str, $start, $length, 'UTF-8');
+        }
+
+        return $length === null ? substr($str, $start) : substr($str, $start, $length);
     }
 }

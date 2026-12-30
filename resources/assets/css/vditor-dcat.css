@@ -14,6 +14,11 @@
     border-radius: 0;
 }
 
+/* 确保双击查看大图浮层始终位于全屏编辑器与 Dcat 顶栏/弹窗之上 */
+.vditor-img {
+    z-index: 100000 !important;
+}
+
 .dcat-vditor-field .vditor-toolbar {
     padding-left: 10px !important;
     padding-right: 10px !important;
@@ -28,12 +33,28 @@ body.dark-mode .dcat-vditor-field .vditor {
 .dcat-vditor-preview {
     width: 100%;
     overflow-x: auto;
+    border-radius: 0.35rem;
 }
 
 .dcat-vditor-preview .dcat-vditor-preview-render {
     padding: 0.5rem 0;
 }
 
-body.dark-mode .dcat-vditor-preview .vditor-reset {
-    color: #d1d5db;
+/* 按实际生效主题配色，避免与宿主后台暗黑/亮色主题反差导致文字不可读 */
+.dcat-vditor-preview.dcat-vditor-preview--dark {
+    background-color: #24292e;
+    padding: 0.75rem 1rem;
+}
+
+.dcat-vditor-preview.dcat-vditor-preview--dark .vditor-reset {
+    color: #d1d5da;
+}
+
+.dcat-vditor-preview.dcat-vditor-preview--classic {
+    background-color: #ffffff;
+    padding: 0.5rem 0.75rem;
+}
+
+.dcat-vditor-preview.dcat-vditor-preview--classic .vditor-reset {
+    color: #24292e;
 }

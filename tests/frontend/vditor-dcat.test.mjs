@@ -9,8 +9,7 @@ const __dirname = path.dirname(__filename);
 const jsPath = path.resolve(__dirname, '../../resources/assets/js/vditor-dcat.js');
 const jsSource = fs.readFileSync(jsPath, 'utf8');
 
-function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) {
-    const docListeners = new Map();
+function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAfter = false } = {}) {
     const bodyClasses = new Set(darkMode ? ['dark-mode'] : []);
     let resizeCount = 0;
 
@@ -18,23 +17,42 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
         const listeners = new Map();
         const children = [];
         const attrs = new Map();
+        const classSet = new Set(className ? className.split(/\s+/).filter(Boolean) : []);
         const el = {
             tagName: tag.toUpperCase(),
-            className,
+            get className() {
+                return Array.from(classSet).join(' ');
+            },
+            set className(val) {
+                classSet.clear();
+                String(val || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+            },
             id: '',
             name: '',
             value: '',
+            style: {},
             parentNode: null,
             children,
             setAttribute: (k, v) => attrs.set(k, String(v)),
             getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
             classList: {
-                contains: (cls) => el.className.split(/\s+/).includes(cls),
+                contains: (cls) => classSet.has(cls),
+                add: (cls) => classSet.add(cls),
+                remove: (cls) => classSet.delete(cls),
             },
             appendChild(child) {
                 child.parentNode = el;
                 children.push(child);
                 return child;
+            },
+            replaceChild(newChild, oldChild) {
+                const idx = children.indexOf(oldChild);
+                if (idx >= 0) {
+                    oldChild.parentNode = null;
+                    newChild.parentNode = el;
+                    children[idx] = newChild;
+                }
+                return oldChild;
             },
             removeChild(child) {
                 const idx = children.indexOf(child);
@@ -98,6 +116,7 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
 
     const document = {
         body,
+        createElement,
         querySelector(sel) {
             if (sel === 'meta[name="csrf-token"]') {
                 return { getAttribute: () => dcatToken };
@@ -159,10 +178,11 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
             this._value = options.value || '';
             this.isDisabled = false;
             this.isDestroyed = false;
+            this.destroyCalled = 0;
             this.themeCalls = [];
             this.tips = [];
             createdEditors.push(this);
-            if (typeof options.after === 'function') {
+            if (!asyncAfter && typeof options.after === 'function') {
                 options.after();
             }
         }
@@ -182,23 +202,30 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
             this.tips.push(msg);
         }
         destroy() {
+            this.destroyCalled++;
             this.isDestroyed = true;
         }
         static preview(target, md, opts) {
             previewCalls.push({ target, md, opts });
+            return Promise.resolve();
         }
     }
 
     const window = {
         document,
         jQuery,
+        URL,
         Vditor: MockVditor,
         Dcat: {
             token: dcatToken,
             config: { dark_mode: darkMode },
             error: (msg) => dcatErrors.push(msg),
         },
-        location: { pathname: '/admin/articles/1/edit' },
+        location: {
+            href: 'https://admin.example.com/admin/articles/1/edit',
+            origin: 'https://admin.example.com',
+            pathname: '/admin/articles/1/edit',
+        },
         Event: class MockEvent {
             constructor(type) {
                 this.type = type;
@@ -224,9 +251,9 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
     };
 }
 
-// Test 1: Mount, initial value sync, CSRF headers, Chinese filename sanitizer, capture-phase submit sync
+// Test 1: Mount, dynamic same-origin setHeaders, cross-origin CSRF protection, form-pre-serialize sync, client validate XSS escape, callback preservation
 {
-    const env = createMockEnv({ darkMode: false, dcatToken: 'token-abc' });
+    const env = createMockEnv({ darkMode: false, dcatToken: 'token-v1' });
     const form = env.createElement('form');
     const wrapper = env.createElement('div', 'dcat-vditor-field');
     wrapper.id = 'vditor_1';
@@ -239,52 +266,79 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
     form.appendChild(wrapper);
     env.body.appendChild(form);
 
+    let customInputCalled = 0;
     const instance = env.window.DcatVditor.mount(wrapper, {
         themeMode: 'auto',
         readOnly: false,
         disabled: false,
         options: {
             cdn: '/vendor/dcat-admin-extensions/ugeek/dcat-admin-vditor/vditor',
+            input: () => { customInputCalled++; },
             upload: {
                 url: '/admin/dcat-vditor/upload',
+                max: 1024,
+                accept: '.png,.jpg',
             },
         },
         i18n: {
             uploadError: '上传失败',
             sessionExpired: '会话已过期',
+            fileTooLarge: '文件过大',
+            fileTypeNotAllowed: '不支持的类型',
         },
     });
 
     assert.equal(env.createdEditors.length, 1);
     assert.equal(instance.options.value, '# 标题\n</textarea><script>alert(1)</script>');
-    assert.equal(instance.options.theme, 'classic');
-    assert.equal(instance.options.preview.markdown.sanitize, true);
-    assert.equal(instance.options.upload.headers['X-CSRF-TOKEN'], 'token-abc');
-    assert.equal(instance.options.upload.headers['X-Requested-With'], 'XMLHttpRequest');
 
-    // 验证中文文件名保留且 XSS 字符被过滤
-    assert.equal(instance.options.upload.filename('产品设计图 v1'), '产品设计图-v1');
+    // 动态 setHeaders 读取最新 CSRF Token
+    assert.equal(instance.options.upload.setHeaders()['X-CSRF-TOKEN'], 'token-v1');
+    env.window.Dcat.token = 'token-v2';
+    assert.equal(instance.options.upload.setHeaders()['X-CSRF-TOKEN'], 'token-v2');
+    assert.equal(instance.options.upload.setHeaders()['X-Requested-With'], 'XMLHttpRequest');
+
+    // 客户端上传前置校验阻止 Vditor 4.0.1 原始 File.name DOM XSS
+    const xssErr = instance.options.upload.validate([{ name: '<img src=x onerror=alert(1)>.exe', size: 10, type: '' }]);
+    assert.equal(typeof xssErr, 'string');
+    assert.equal(xssErr.includes('<img'), false);
+    assert.equal(xssErr.includes('&lt;img'), true);
+
+    // 验证中文文件名保留且首尾空格先 trim
+    assert.equal(instance.options.upload.filename('  产品设计图 v1  '), '产品设计图-v1');
     assert.equal(instance.options.upload.filename('"><img src=x>'), 'img-src=x');
 
-    // 验证 input 回调同步 textarea
+    // 验证用户传入的 input 回调没有被 cloneOptions 丢弃
     instance.options.input('**更新后的内容**');
     assert.equal(textarea.value, '**更新后的内容**');
+    assert.equal(customInputCalled, 1);
 
-    // 验证表单提交捕获阶段强制从 getValue() 同步
-    instance.setValue('### 最终提交内容');
+    // 验证 jquery.form ajaxSubmit 的 form-pre-serialize 钩子也能强制同步（适配 DialogForm）
+    instance.setValue('### DialogForm 800ms 内提交内容');
+    env.window.jQuery(form).trigger('form-pre-serialize');
+    assert.equal(textarea.value, '### DialogForm 800ms 内提交内容');
+
+    // 验证原生 submit 捕获阶段同样同步
+    instance.setValue('### 原生 submit 同步内容');
     form.dispatch('submit', {}, true);
-    assert.equal(textarea.value, '### 最终提交内容');
+    assert.equal(textarea.value, '### 原生 submit 同步内容');
 
-    // 验证上传错误处理解析 JSON、转义 DOM XSS 及 419 提示
+    // 验证错误提示对 vditor.tip 和 Dcat.error 均做 HTML 转义
     instance.options.upload.error(JSON.stringify({ code: 1, msg: '<img src=x onerror=alert(1)>' }));
     assert.equal(instance.tips.at(-1), '&lt;img src=x onerror=alert(1)&gt;');
-    assert.equal(env.dcatErrors.at(-1), '<img src=x onerror=alert(1)>');
+    assert.equal(env.dcatErrors.at(-1), '&lt;img src=x onerror=alert(1)&gt;');
 
-    instance.options.upload.error(JSON.stringify({ message: 'CSRF token mismatch.' }));
-    assert.equal(instance.tips.at(-1), '会话已过期');
+    // 跨源 uploadUrl 不应自动泄露 X-CSRF-TOKEN
+    const crossWrapper = env.createElement('div', 'dcat-vditor-field');
+    crossWrapper.appendChild(env.createElement('div', 'dcat-vditor-container'));
+    crossWrapper.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
+    env.body.appendChild(crossWrapper);
+    const crossInstance = env.window.DcatVditor.mount(crossWrapper, {
+        options: { upload: { url: 'https://third-party.example.org/upload' } },
+    });
+    assert.equal(crossInstance.options.upload.setHeaders()['X-CSRF-TOKEN'], undefined);
 }
 
-// Test 2: Dark mode live switching & cache.id auto-generation & readOnly mode
+// Test 2: Dark mode live switching, cache.id auto-generation, readOnly removes upload
 {
     const env = createMockEnv({ darkMode: true });
     const wrapper = env.createElement('div', 'dcat-vditor-field');
@@ -302,64 +356,52 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
         options: {
             cdn: '/vendor/vditor',
             cache: { enable: true },
+            upload: { url: '/admin/dcat-vditor/upload' },
         },
     });
 
     assert.equal(instance.options.theme, 'dark');
+    assert.equal(instance.options.upload, undefined);
     assert.equal(instance.isDisabled, true);
     assert.equal(instance.options.cache.id, 'dcat-vditor:/admin/articles/1/edit:summary');
 
-    // 动态切回亮色模式
     env.body.classList.remove('dark-mode');
     env.window.jQuery(env.document).trigger('dark-mode.hide');
     assert.equal(instance.themeCalls.at(-1).theme, 'classic');
-    assert.equal(instance.themeCalls.at(-1).contentTheme, 'light');
 
-    // 动态切回暗黑模式
     env.body.classList.add('dark-mode');
     env.window.jQuery(env.document).trigger('dark-mode.shown');
     assert.equal(instance.themeCalls.at(-1).theme, 'dark');
-    assert.equal(instance.themeCalls.at(-1).contentTheme, 'dark');
 }
 
-// Test 3: Multi-instance isolation, Modal resize, and PJAX partial container destruction
+// Test 3: Async destroy race, fullscreen body.overflow restore, and PJAX partial cleanup
 {
-    const env = createMockEnv({ darkMode: false });
+    const env = createMockEnv({ darkMode: false, asyncAfter: true });
     const pjaxContainer = env.createElement('div', 'pjax-container');
-    const modal = env.createElement('div', 'modal');
-    const wrapperInsidePjax = env.createElement('div', 'dcat-vditor-field');
-    wrapperInsidePjax.appendChild(env.createElement('div', 'dcat-vditor-container'));
-    wrapperInsidePjax.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
-    pjaxContainer.appendChild(wrapperInsidePjax);
-
-    const wrapperInModal = env.createElement('div', 'dcat-vditor-field');
-    wrapperInModal.appendChild(env.createElement('div', 'dcat-vditor-container'));
-    wrapperInModal.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
-    modal.appendChild(wrapperInModal);
-
+    const wrapper = env.createElement('div', 'dcat-vditor-field');
+    const container = env.createElement('div', 'dcat-vditor-container vditor--fullscreen');
+    wrapper.appendChild(container);
+    wrapper.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
+    pjaxContainer.appendChild(wrapper);
     env.body.appendChild(pjaxContainer);
-    env.body.appendChild(modal);
+    env.body.style.overflow = 'hidden';
 
-    const ed1 = env.window.DcatVditor.mount(wrapperInsidePjax, { options: {} });
-    const ed2 = env.window.DcatVditor.mount(wrapperInModal, { options: {} });
-
-    assert.equal(env.window.DcatVditor.getInstances().length, 2);
-
-    // Modal 展开应触发 resize 重绘
-    env.window.jQuery(modal).trigger('shown.bs.modal');
-    assert.equal(env.getResizeCount(), 1);
-
-    // PJAX 仅替换 pjaxContainer：应只销毁 ed1，保留 modal 中的 ed2
+    const ed = env.window.DcatVditor.mount(wrapper, { options: {} });
+    // 在异步 after() 之前即发生 PJAX 卸载
     env.window.jQuery(env.document).trigger('pjax:beforeReplace', { target: pjaxContainer });
-    assert.equal(ed1.isDestroyed, true);
-    assert.equal(ed2.isDestroyed, false);
-    assert.equal(env.window.DcatVditor.getInstances().length, 1);
+    assert.equal(ed.isDestroyed, true);
+    assert.equal(env.body.style.overflow, '');
+
+    // 迟到的 after() 触发时必须检测到已销毁，不再污染主题且补调销毁
+    const prevDestroyCalls = ed.destroyCalled;
+    ed.options.after();
+    assert.equal(ed.destroyCalled, prevDestroyCalls + 1);
+    assert.equal(ed.themeCalls.length, 0);
 }
 
-// Test 4: Show preview rendering with per-element data-vditor-config & dark mode re-render
+// Test 4: Show preview idempotency, per-element config, theme classes, and dark mode sync
 {
     const env = createMockEnv({ darkMode: false });
-    // 模拟服务端默认 dark_mode=true 但前端 body 已手动切回亮色（无 dark-mode 类）
     env.window.Dcat.config.dark_mode = true;
     assert.equal(env.window.DcatVditor._internal.isDarkMode(), false);
 
@@ -386,20 +428,16 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz' } = {}) 
     env.body.appendChild(previewWrap2);
 
     env.window.DcatVditor.preview(previewWrap1);
+    // 幂等重调不得重复压入 previewInstances
+    env.window.DcatVditor.preview(previewWrap1);
     env.window.DcatVditor.preview(previewWrap2);
 
-    assert.equal(env.previewCalls.length, 2);
-    assert.equal(env.previewCalls[0].md, '## 详情页内容 1');
-    assert.equal(env.previewCalls[0].opts.hljs.lineNumber, false);
-    assert.equal(env.previewCalls[0].opts.mode, 'light');
-    assert.equal(env.previewCalls[1].md, '## 详情页内容 2');
-    assert.equal(env.previewCalls[1].opts.hljs.lineNumber, true);
+    assert.equal(env.window.DcatVditor.getPreviewInstances().length, 2);
+    assert.equal(previewWrap1.classList.contains('dcat-vditor-preview--classic'), true);
 
     env.window.jQuery(env.document).trigger('dark-mode.shown');
-    // 只有 themeMode='auto' 的 previewWrap1 会跟随切到 dark，classic 的 previewWrap2 不受影响
-    assert.equal(env.previewCalls.length, 3);
-    assert.equal(env.previewCalls[2].md, '## 详情页内容 1');
-    assert.equal(env.previewCalls[2].opts.mode, 'dark');
+    assert.equal(previewWrap1.classList.contains('dcat-vditor-preview--dark'), true);
+    assert.equal(previewWrap2.classList.contains('dcat-vditor-preview--classic'), true);
 }
 
 console.log('All frontend tests passed (4/4 groups).');

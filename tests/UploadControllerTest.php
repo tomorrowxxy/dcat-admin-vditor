@@ -5,6 +5,7 @@ namespace Ugeek\DcatAdminVditor\Tests;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\File\UploadedFile as SymfonyUploadedFile;
 use Ugeek\DcatAdminVditor\Http\Controllers\UploadController;
 use Ugeek\DcatAdminVditor\Support\UploadPayload;
@@ -28,12 +29,19 @@ class UploadControllerTest extends TestCase
         $this->storedFiles = [];
 
         TestRegistry::reset();
+        TestRegistry::$user = (object) ['id' => 42];
         TestRegistry::$config = [
             'app' => [
                 'key'    => $this->appKey,
                 'locale' => 'zh_CN',
             ],
             'admin' => [
+                'auth' => [
+                    'guard' => 'admin',
+                ],
+                'route' => [
+                    'prefix' => 'admin',
+                ],
                 'upload' => [
                     'disk' => 'public',
                 ],
@@ -42,6 +50,7 @@ class UploadControllerTest extends TestCase
                 'disks' => [
                     'public' => ['driver' => 'local'],
                     'oss'    => ['driver' => 's3'],
+                    'broken' => ['driver' => 'local'],
                 ],
             ],
         ];
@@ -73,6 +82,13 @@ class UploadControllerTest extends TestCase
                 }
             };
         }
+
+        TestRegistry::$disks['broken'] = new class {
+            public function putFileAs($dir, SymfonyUploadedFile $file, $name)
+            {
+                throw new RuntimeException('Sensitive internal path /var/www/secret/bucket failed');
+            }
+        };
     }
 
     protected function tearDown(): void
@@ -101,6 +117,26 @@ class UploadControllerTest extends TestCase
         return Request::create('/admin/dcat-vditor/upload', 'POST', $params, [], $files);
     }
 
+    protected function signPayload(array $overrides = [], ?int $ttl = null, ?int $now = null): string
+    {
+        $payload = array_merge([
+            'disk'       => 'public',
+            'dir'        => 'vditor/images',
+            'max_size'   => 2 * 1024 * 1024,
+            'extensions' => ['png', 'jpg'],
+            'guard'      => 'admin',
+            'prefix'     => 'admin',
+            'uid'        => 42,
+        ], $overrides);
+
+        return UploadPayload::sign(
+            $payload,
+            UploadPayload::resolveSecret($this->appKey),
+            $ttl ?? UploadPayload::DEFAULT_TTL,
+            $now
+        );
+    }
+
     protected function pngBytes(): string
     {
         return (string) base64_decode(
@@ -110,12 +146,10 @@ class UploadControllerTest extends TestCase
 
     public function testSignedUploadSucceedsWithChineseFilenameAndRandomStorageName(): void
     {
-        $token = UploadPayload::sign([
-            'disk'       => 'oss',
-            'dir'        => 'articles/images',
-            'max_size'   => 2 * 1024 * 1024,
-            'extensions' => ['png', 'jpg'],
-        ], UploadPayload::resolveSecret($this->appKey));
+        $token = $this->signPayload([
+            'disk' => 'oss',
+            'dir'  => 'articles/images',
+        ]);
 
         $request = $this->makeUploadRequest([
             '_vditor_payload' => $token,
@@ -139,7 +173,9 @@ class UploadControllerTest extends TestCase
 
     public function testDuplicateFilenamesInSingleBatchAreDeduplicated(): void
     {
-        $request = $this->makeUploadRequest([], [
+        $request = $this->makeUploadRequest([
+            '_vditor_payload' => $this->signPayload(),
+        ], [
             'file' => [
                 $this->makeUploadedFile($this->pngBytes(), 'shot.png'),
                 $this->makeUploadedFile($this->pngBytes(), 'shot.png'),
@@ -154,24 +190,50 @@ class UploadControllerTest extends TestCase
         $this->assertArrayHasKey('shot-1.png', $data['data']['succMap']);
     }
 
-    public function testClientSuppliedRawDiskAndDirAreCompletelyIgnored(): void
+    public function testUnsignedRequestOrArrayPayloadIsRejectedWith403(): void
     {
-        // 攻击者尝试直接传 disk=oss&dir=../../public，不带合法签名
-        $request = $this->makeUploadRequest([
+        // 攻击者去掉 _vditor_payload 试图绕过字段级限制或越权上传，必须被拒绝
+        $unsignedReq = $this->makeUploadRequest([
             'disk' => 'oss',
             'dir'  => '../../public',
         ], [
             'file' => $this->makeUploadedFile($this->pngBytes(), 'ok.png'),
         ]);
 
-        $response = (new UploadController())->upload($request);
-        $this->assertSame(200, $response->getStatusCode());
-        $data = $response->getData(true);
+        $this->assertSame(403, (new UploadController())->upload($unsignedReq)->getStatusCode());
+        $this->assertEmpty($this->storedFiles);
 
-        // 必须落到服务端默认的 public disk 和 vditor/images 目录，绝不受请求参数影响
-        $this->assertStringStartsWith('https://cdn.test/public/vditor/images/', $data['data']['succMap']['ok.png']);
-        $this->assertArrayHasKey('public', $this->storedFiles);
-        $this->assertArrayNotHasKey('oss', $this->storedFiles);
+        // 非字符串 _vditor_payload[] 不得触发数组转字符串警告，直接返回 403
+        $arrayTokenReq = $this->makeUploadRequest([
+            '_vditor_payload' => ['evil'],
+        ], [
+            'file' => $this->makeUploadedFile($this->pngBytes(), 'ok.png'),
+        ]);
+        $this->assertSame(403, (new UploadController())->upload($arrayTokenReq)->getStatusCode());
+    }
+
+    public function testCrossUserAndCrossPrefixTokenReplayIsRejectedWith403(): void
+    {
+        // 为用户 42 签发的令牌不能被用户 99 重放
+        $tokenForUser42 = $this->signPayload(['uid' => 42]);
+        TestRegistry::$user = (object) ['id' => 99];
+
+        $req = $this->makeUploadRequest([
+            '_vditor_payload' => $tokenForUser42,
+        ], [
+            'file' => $this->makeUploadedFile($this->pngBytes(), 'ok.png'),
+        ]);
+        $this->assertSame(403, (new UploadController())->upload($req)->getStatusCode());
+
+        // 不同子应用 prefix 签发的令牌也不能跨应用重放
+        TestRegistry::$user = (object) ['id' => 42];
+        $tokenOtherPrefix = $this->signPayload(['prefix' => 'partner-admin']);
+        $prefixReq = $this->makeUploadRequest([
+            '_vditor_payload' => $tokenOtherPrefix,
+        ], [
+            'file' => $this->makeUploadedFile($this->pngBytes(), 'ok.png'),
+        ]);
+        $this->assertSame(403, (new UploadController())->upload($prefixReq)->getStatusCode());
     }
 
     public function testTamperedOrExpiredPayloadReturns403(): void
@@ -187,26 +249,37 @@ class UploadControllerTest extends TestCase
         $this->assertSame(1, $response->getData(true)['code']);
         $this->assertEmpty($this->storedFiles);
 
-        // 过期签名
-        $expiredToken = UploadPayload::sign(
-            ['disk' => 'public', 'dir' => 'vditor/images'],
-            UploadPayload::resolveSecret($this->appKey),
-            60,
-            time() - 3600
-        );
+        $expiredToken = $this->signPayload([], 60, time() - 3600);
         $expiredReq = $this->makeUploadRequest([
             '_vditor_payload' => $expiredToken,
         ], [
             'file' => $this->makeUploadedFile($this->pngBytes(), 'ok.png'),
         ]);
 
-        $expiredRes = (new UploadController())->upload($expiredReq);
-        $this->assertSame(403, $expiredRes->getStatusCode());
+        $this->assertSame(403, (new UploadController())->upload($expiredReq)->getStatusCode());
+    }
+
+    public function testInternalStorageExceptionDoesNotLeakServerDetails(): void
+    {
+        $token = $this->signPayload(['disk' => 'broken']);
+        $req = $this->makeUploadRequest([
+            '_vditor_payload' => $token,
+        ], [
+            'file' => $this->makeUploadedFile($this->pngBytes(), 'ok.png'),
+        ]);
+
+        $response = (new UploadController())->upload($req);
+        $data = $response->getData(true);
+
+        $this->assertSame(1, $data['code']);
+        $this->assertStringNotContainsString('/var/www/secret', $data['msg']);
     }
 
     public function testMixedBatchAcceptsValidImageAndRejectsFakePhpWithSafeEscapedError(): void
     {
-        $request = $this->makeUploadRequest([], [
+        $request = $this->makeUploadRequest([
+            '_vditor_payload' => $this->signPayload(),
+        ], [
             'file' => [
                 $this->makeUploadedFile($this->pngBytes(), 'good.png'),
                 $this->makeUploadedFile('<?php echo 1; ?>', 'evil.<script>alert(1)</script>'),
@@ -226,24 +299,21 @@ class UploadControllerTest extends TestCase
 
     public function testEmptyUploadAndTooManyFilesReturn422(): void
     {
-        $emptyReq = $this->makeUploadRequest();
+        $token = $this->signPayload();
+        $emptyReq = $this->makeUploadRequest(['_vditor_payload' => $token]);
         $this->assertSame(422, (new UploadController())->upload($emptyReq)->getStatusCode());
 
         $files = [];
         for ($i = 0; $i < 21; $i++) {
             $files[] = $this->makeUploadedFile($this->pngBytes(), "f{$i}.png");
         }
-        $floodReq = $this->makeUploadRequest([], ['file' => $files]);
+        $floodReq = $this->makeUploadRequest(['_vditor_payload' => $token], ['file' => $files]);
         $this->assertSame(422, (new UploadController())->upload($floodReq)->getStatusCode());
     }
 
     public function testInvalidDiskInSignedPayloadReturns400(): void
     {
-        $token = UploadPayload::sign([
-            'disk' => 'nonexistent_disk',
-            'dir'  => 'vditor/images',
-        ], UploadPayload::resolveSecret($this->appKey));
-
+        $token = $this->signPayload(['disk' => 'nonexistent_disk']);
         $request = $this->makeUploadRequest([
             '_vditor_payload' => $token,
         ], [

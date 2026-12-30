@@ -213,4 +213,44 @@ class VditorFieldTest extends TestCase
             $method->invoke($provider, 'js/vditor-dcat.js')
         );
     }
+
+    public function testOptionsPreservesEmptyStringAndSyncsOverriddenCdnAndLocale(): void
+    {
+        $field = new Vditor('content', ['内容']);
+        $field->options([
+            'placeholder' => '',
+            'cdn'         => 'https://cdn.new.example/vditor/dist/',
+            'lang'        => 'en',
+        ]);
+        $field->options(function ($value) {
+            return ['tab' => '  '];
+        });
+
+        $options = $field->buildVditorOptions();
+
+        $this->assertSame('', $options['placeholder']);
+        $this->assertSame('  ', $options['tab']);
+        $this->assertSame('https://cdn.new.example/vditor', $options['cdn']);
+        $this->assertSame('https://cdn.new.example/vditor/dist/css/content-theme', $options['preview']['theme']['path']);
+        $this->assertSame('https://cdn.new.example/vditor/dist/images/emoji', $options['hint']['emojiPath']);
+        $this->assertSame('en_US', $options['lang']);
+
+        // 未知语言安全回退 zh_CN，不触发 Vditor options.lang error
+        $this->assertSame('zh_CN', Vditor::resolveLocale('invalid_lang_xyz'));
+    }
+
+    public function testShowFieldNormalizesLangCdnAndNonScalarValue(): void
+    {
+        $showField = new \Ugeek\DcatAdminVditor\Show\Field\Vditor();
+        $showField->setValue(['k' => 'v']);
+        $rendered = json_decode((string) $showField->render([
+            'cdn'  => 'https://cdn.show.example/vditor/dist/',
+            'lang' => 'ja',
+        ]), true);
+
+        $config = json_decode($rendered['data']['previewConfigJson'], true);
+        $this->assertSame('ja_JP', $config['options']['lang']);
+        $this->assertSame('https://cdn.show.example/vditor/dist/css/content-theme', $config['options']['theme']['path']);
+        $this->assertStringContainsString('"k": "v"', $rendered['data']['value']);
+    }
 }

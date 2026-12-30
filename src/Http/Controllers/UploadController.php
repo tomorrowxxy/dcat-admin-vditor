@@ -2,16 +2,17 @@
 
 namespace Ugeek\DcatAdminVditor\Http\Controllers;
 
+use Dcat\Admin\Admin;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Throwable;
 use Ugeek\DcatAdminVditor\Support\FileValidator;
 use Ugeek\DcatAdminVditor\Support\UploadPayload;
 use Ugeek\DcatAdminVditor\VditorServiceProvider;
-use Throwable;
 
 /**
  * Vditor 安全文件上传控制器。
@@ -89,9 +90,13 @@ class UploadController
                 }
 
                 $succMap[$uniqueDisplayName] = $storage->url(ltrim((string) $storedPath, '/'));
-            } catch (Throwable $e) {
+            } catch (InvalidArgumentException $e) {
                 $errFiles[] = $displayName;
                 $errorMessages[] = $e->getMessage();
+            } catch (Throwable $e) {
+                $this->reportException($e);
+                $errFiles[] = $displayName;
+                $errorMessages[] = $this->trans('upload_failed', 'Failed to store uploaded file.');
             }
         }
 
@@ -104,54 +109,15 @@ class UploadController
     }
 
     /**
-     * 解析并校验上传配置：优先验证服务端 HMAC 签名载荷，绝不信任客户端直接传递的 disk / dir / max_size / extensions。
+     * 强制验证服务端 HMAC 签名载荷（含用户身份与多应用前缀校验），禁止无签名上传及客户端参数篡改。
      *
      * @param  Request  $request
      * @return array|JsonResponse
      */
     protected function resolveUploadConfig(Request $request)
     {
-        $token = $request->input('_vditor_payload');
-
-        if ($token !== null && $token !== '') {
-            try {
-                $secret = UploadPayload::resolveSecret();
-                $payload = UploadPayload::verify((string) $token, $secret);
-            } catch (Throwable $e) {
-                $payload = null;
-            }
-
-            if ($payload === null) {
-                return $this->vditorResponse(
-                    1,
-                    $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
-                    [],
-                    [],
-                    403
-                );
-            }
-
-            // 全局关闭上传时，拦截此前签发的旧令牌（除非字段代码显式 force_enable）
-            if (! $this->settingBool('upload_enable', true) && empty($payload['force_enable'])) {
-                return $this->vditorResponse(
-                    1,
-                    $this->trans('upload_disabled', 'File upload is disabled.'),
-                    [],
-                    [],
-                    403
-                );
-            }
-
-            return [
-                'disk'       => (string) ($payload['disk'] ?? $this->defaultDisk()),
-                'dir'        => (string) ($payload['dir'] ?? $this->defaultDirectory()),
-                'max_size'   => (int) ($payload['max_size'] ?? $this->defaultMaxSizeBytes()),
-                'extensions' => $payload['extensions'] ?? $this->defaultExtensions(),
-            ];
-        }
-
-        // 未携带签名载荷时，仅允许在全局启用上传的情况下使用服务端配置默认值
-        if (! $this->settingBool('upload_enable', true)) {
+        // 全局上传关闭开关优先生效，用于紧急止损（读取配置异常时采用安全关闭 fail-closed）
+        if (! $this->isGlobalUploadEnabled()) {
             return $this->vditorResponse(
                 1,
                 $this->trans('upload_disabled', 'File upload is disabled.'),
@@ -161,12 +127,130 @@ class UploadController
             );
         }
 
+        $token = $request->input('_vditor_payload');
+        if (! is_string($token) || trim($token) === '') {
+            return $this->vditorResponse(
+                1,
+                $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
+                [],
+                [],
+                403
+            );
+        }
+
+        try {
+            $secret = UploadPayload::resolveSecret();
+        } catch (Throwable $e) {
+            $this->reportException($e);
+
+            return $this->vditorResponse(
+                1,
+                $this->trans('upload_failed', 'Failed to store uploaded file.'),
+                [],
+                [],
+                500
+            );
+        }
+
+        $payload = UploadPayload::verify($token, $secret);
+        if ($payload === null) {
+            return $this->vditorResponse(
+                1,
+                $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
+                [],
+                [],
+                403
+            );
+        }
+
+        if (! $this->matchesCurrentActorContext($payload)) {
+            return $this->vditorResponse(
+                1,
+                $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
+                [],
+                [],
+                403
+            );
+        }
+
         return [
-            'disk'       => $this->defaultDisk(),
-            'dir'        => $this->defaultDirectory(),
-            'max_size'   => $this->defaultMaxSizeBytes(),
-            'extensions' => $this->defaultExtensions(),
+            'disk'       => (string) ($payload['disk'] ?? $this->defaultDisk()),
+            'dir'        => (string) ($payload['dir'] ?? $this->defaultDirectory()),
+            'max_size'   => (int) ($payload['max_size'] ?? $this->defaultMaxSizeBytes()),
+            'extensions' => $payload['extensions'] ?? $this->defaultExtensions(),
         ];
+    }
+
+    /**
+     * 校验上传令牌是否与当前登录用户、认证 guard 及 Dcat 应用路由前缀匹配，防止跨用户/跨应用重放。
+     *
+     * @param  array  $payload
+     * @return bool
+     */
+    protected function matchesCurrentActorContext(array $payload): bool
+    {
+        $expectedGuard = (string) config('admin.auth.guard', 'admin');
+        if (isset($payload['guard']) && (string) $payload['guard'] !== $expectedGuard) {
+            return false;
+        }
+
+        $expectedPrefix = trim((string) config('admin.route.prefix', 'admin'), '/');
+        if (isset($payload['prefix']) && trim((string) $payload['prefix'], '/') !== $expectedPrefix) {
+            return false;
+        }
+
+        $currentUid = self::resolveCurrentUserId();
+        if (array_key_exists('uid', $payload) && $payload['uid'] !== null) {
+            if ($currentUid === null || (string) $payload['uid'] !== (string) $currentUid) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * 解析当前后台登录用户 ID（脱离完整 Dcat 上下文时返回 null）。
+     *
+     * @return string|int|null
+     */
+    public static function resolveCurrentUserId()
+    {
+        try {
+            if (class_exists(Admin::class) && method_exists(Admin::class, 'user')) {
+                $user = Admin::user();
+                if (is_object($user) && method_exists($user, 'getAuthIdentifier')) {
+                    return $user->getAuthIdentifier();
+                }
+                if (is_object($user) && isset($user->id)) {
+                    return $user->id;
+                }
+            }
+        } catch (Throwable $e) {
+        }
+
+        return null;
+    }
+
+    /**
+     * 检查全局上传开关：正常未配置时默认开启，读取配置发生异常时采用 fail-closed 安全关闭。
+     *
+     * @return bool
+     */
+    protected function isGlobalUploadEnabled(): bool
+    {
+        try {
+            $value = VditorServiceProvider::setting('upload_enable');
+            if ($value === null || $value === '') {
+                return true;
+            }
+
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true;
+        } catch (Throwable $e) {
+            $this->reportException($e);
+
+            return false;
+        }
     }
 
     /**
@@ -283,7 +367,7 @@ class UploadController
     }
 
     /**
-     * 安全读取扩展配置（兼容脱离 Dcat 容器的单元测试场景）。
+     * 安全读取扩展配置（与 Form\Field\Vditor::setting() 保持一致，空字符串回退默认值）。
      *
      * @param  string  $key
      * @param  mixed  $default
@@ -293,22 +377,26 @@ class UploadController
     {
         try {
             $value = VditorServiceProvider::setting($key);
-            return $value === null ? $default : $value;
+            return $value === null || $value === '' ? $default : $value;
         } catch (Throwable $e) {
             return $default;
         }
     }
 
     /**
-     * @param  string  $key
-     * @param  bool  $default
-     * @return bool
+     * 安全上报底层异常至宿主日志系统。
+     *
+     * @param  Throwable  $e
+     * @return void
      */
-    protected function settingBool(string $key, bool $default = true): bool
+    protected function reportException(Throwable $e): void
     {
-        $value = $this->setting($key, $default);
-
-        return filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $default;
+        if (function_exists('report')) {
+            try {
+                report($e);
+            } catch (Throwable $ignored) {
+            }
+        }
     }
 
     /**

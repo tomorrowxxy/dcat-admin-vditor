@@ -14,10 +14,14 @@ namespace Ugeek\DcatAdminVditor\Tests\Support {
         /** @var array<string, object> */
         public static array $disks = [];
 
+        /** @var object|null */
+        public static $user = null;
+
         public static function reset(): void
         {
             self::$config = [];
             self::$disks = [];
+            self::$user = null;
         }
 
         public static function getConfig(string $key, $default = null)
@@ -426,7 +430,15 @@ namespace Dcat\Admin\Form {
 
             public function variables(): array
             {
-                return $this->variables;
+                return array_merge($this->defaultVariables(), $this->variables);
+            }
+
+            public function defaultVariables()
+            {
+                return [
+                    'attributes' => '',
+                    'options'    => $this->options,
+                ];
             }
 
             public function render()
@@ -461,10 +473,21 @@ namespace Dcat\Admin\Show {
 namespace Dcat\Admin {
     use DOMDocument;
     use DOMElement;
+    use Ugeek\DcatAdminVditor\Tests\Support\TestRegistry;
 
     if (! class_exists(Admin::class)) {
         class Admin
         {
+            public static function user()
+            {
+                return TestRegistry::$user;
+            }
+
+            public static function view(string $view, array $data = [])
+            {
+                return json_encode(['view' => $view, 'data' => $data]);
+            }
+
             public static function resolveHtml(string $content, array $options = []): array
             {
                 $dom = new DOMDocument();

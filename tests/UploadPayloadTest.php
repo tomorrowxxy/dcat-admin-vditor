@@ -87,9 +87,16 @@ class UploadPayloadTest extends TestCase
         $this->assertSame('plain-secret', UploadPayload::resolveSecret('plain-secret'));
     }
 
-    public function testResolveSecretThrowsWhenEmpty(): void
+    public function testResolveSecretThrowsWhenEmptyOrInvalidBase64(): void
     {
+        try {
+            UploadPayload::resolveSecret('');
+            $this->fail('Empty key must throw.');
+        } catch (RuntimeException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
         $this->expectException(RuntimeException::class);
-        UploadPayload::resolveSecret('');
+        UploadPayload::resolveSecret('base64:');
     }
 }
