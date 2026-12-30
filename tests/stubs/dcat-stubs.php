@@ -125,12 +125,14 @@ namespace Illuminate\Http {
             protected $data;
             protected int $status;
             protected array $headers;
+            protected int $encodingOptions;
 
             public function __construct($data = [], int $status = 200, array $headers = [], int $options = 0)
             {
                 $this->data = $data;
                 $this->status = $status;
                 $this->headers = $headers;
+                $this->encodingOptions = $options;
             }
 
             public function getStatusCode(): int
@@ -138,9 +140,14 @@ namespace Illuminate\Http {
                 return $this->status;
             }
 
+            public function getContent(): string
+            {
+                return (string) json_encode($this->data, $this->encodingOptions);
+            }
+
             public function getData(bool $assoc = false)
             {
-                return json_decode((string) json_encode($this->data), $assoc);
+                return json_decode($this->getContent(), $assoc);
             }
         }
     }

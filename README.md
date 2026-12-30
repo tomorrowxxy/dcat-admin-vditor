@@ -77,7 +77,7 @@ $form->vditor('content', '文章内容')
     ->directory('articles/images')            // 上传目录（亦兼容 ->imageDirectory()）
     ->maxFileSize(5)                          // 单文件上限（MB）
     ->allowedExtensions(['jpg', 'jpeg', 'png', 'gif', 'webp']) // 允许扩展名
-    ->enableLinkToImg()                       // 开启内置外链/Base64 安全转存（默认关闭，需显式开启）
+    ->enableLinkToImg()                       // 开启内置外链/Base64 安全转存（默认关闭；注：Vditor 4.0.1 在 ir/wysiwyg 模式下粘贴外链自动触发，sv 模式不触发）
     ->outline(true, 'left')                   // 开启大纲
     ->counter(true, 10000, 'markdown')        // 开启字数统计
     ->inlineMath(true)                        // 行内数学公式（Vditor 4.0.1+）
@@ -128,7 +128,7 @@ $grid->column('preview', '预览')->display('查看')->modal(function ($modal) {
 
     return VditorPreview::make($this->content)
         ->mobile(390)            // 移动端 390px 居中框（也支持 ->tablet() 或 ->width(640)）
-        ->contentTheme('wechat') // light / dark / wechat / ant-design
+        ->contentTheme('wechat') // light / dark / wechat / ant-design（暗黑后台搭配 wechat 等浅色内容主题会自动使用浅色画布）
         ->theme('auto');         // Modal 隐藏态默认自动懒渲染，弹窗打开时才渲染
 });
 ```
@@ -138,7 +138,7 @@ $grid->column('preview', '预览')->display('查看')->modal(function ($modal) {
 进入 Dcat Admin 后台 **「开发工具 -> 扩展」**，点击本扩展的 **「设置」** 按钮，可统一配置：
 
 - 自定义 CDN 地址（留空使用本地资源）
-- 默认编辑模式、主题、语言、高度
+- 默认编辑模式、默认预览设备（`preview_device`）、主题、语言、高度
 - 工具栏固定、字数统计、大纲、XSS 过滤开关
 - 文件上传开关、默认 Disk、上传目录、大小上限、扩展名白名单
 - 高级 JSON 配置（深度合并到全局初始化参数）
@@ -146,7 +146,8 @@ $grid->column('preview', '预览')->display('查看')->modal(function ($modal) {
 ## 路由与权限说明
 
 - 扩展自动注册后台上传路由：`POST /{admin_prefix}/dcat-vditor/upload`
-- 该路由位于 Dcat Admin 认证与 CSRF 中间件组内（未登录用户无法访问），并配置了 `exceptRoutes['permission']` 跳过细粒度 RBAC 权限拦截，确保拥有表单访问权限的非超级管理员也能正常上传图片。
+- 扩展同时注册可选外链/Base64 图片转存路由：`POST /{admin_prefix}/dcat-vditor/fetch-image`（默认带 `throttle:30,1` 限流，且仅对显式调用 `->enableLinkToImg()` 签发的 HMAC 令牌放行，普通表单令牌会被 403 拒绝）
+- 上述路由均位于 Dcat Admin 认证与 CSRF 中间件组内（未登录用户无法访问），并配置了 `exceptRoutes['permission']` 跳过细粒度 RBAC 权限拦截，确保拥有表单访问权限的非超级管理员也能正常上传或转存图片。
 
 ## 运行测试
 

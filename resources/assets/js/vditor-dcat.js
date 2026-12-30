@@ -25,6 +25,31 @@
             .replace(/'/g, '&#39;');
     }
 
+    function escapeUnsafeHtmlChars(str) {
+        return String(str || '')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function isSafeImageResultUrl(url) {
+        if (typeof url !== 'string') {
+            return false;
+        }
+        var trimmed = url.trim();
+        if (!trimmed || /[\x00-\x1F\x7F<>"'\\]/.test(trimmed)) {
+            return false;
+        }
+        return /^https?:\/\//i.test(trimmed) || (trimmed.indexOf('/') === 0 && trimmed.indexOf('//') !== 0);
+    }
+
+    var ALLOWED_PREVIEW_DEVICES = {
+        desktop: true,
+        tablet: true,
+        mobile: true
+    };
+
     function getCsrfToken() {
         if (window.Dcat && window.Dcat.token) {
             return window.Dcat.token;
@@ -334,10 +359,20 @@
         if (!modalEl) {
             return true;
         }
+        if (typeof window.getComputedStyle === 'function') {
+            try {
+                var computed = window.getComputedStyle(modalEl);
+                if (computed && typeof computed.display === 'string') {
+                    return computed.display !== 'none';
+                }
+            } catch (e) {
+                // 回退到 class / inline style 检测
+            }
+        }
         if (modalEl.classList && modalEl.classList.contains('show')) {
             return true;
         }
-        if (modalEl.style && modalEl.style.display === 'block') {
+        if (modalEl.style && modalEl.style.display && modalEl.style.display !== 'none') {
             return true;
         }
         return false;
@@ -354,9 +389,41 @@
         }
     }
 
+    function unbindPreviewActionListener(entry) {
+        if (entry && entry.previewActionEl && entry.onManualPreviewAction) {
+            if (typeof entry.previewActionEl.removeEventListener === 'function') {
+                entry.previewActionEl.removeEventListener('click', entry.onManualPreviewAction, true);
+                entry.previewActionEl.removeEventListener('touchstart', entry.onManualPreviewAction, true);
+            }
+            entry.previewActionEl = null;
+            entry.onManualPreviewAction = null;
+        }
+    }
+
+    function triggerVditorActionButton(btn) {
+        var isIphone = typeof window.navigator === 'object'
+            && window.navigator
+            && typeof window.navigator.userAgent === 'string'
+            && window.navigator.userAgent.indexOf('iPhone') > -1;
+        if (isIphone && typeof window.Event === 'function' && typeof btn.dispatchEvent === 'function') {
+            try {
+                btn.dispatchEvent(new window.Event('touchstart', { bubbles: true, cancelable: true }));
+                return true;
+            } catch (e) {
+                // 回退到 click()
+            }
+        }
+        if (typeof btn.click === 'function') {
+            btn.click();
+            return true;
+        }
+        return false;
+    }
+
     /**
-     * 当配置了非 desktop 的 previewDevice 时，在 .vditor-preview 首次可见且有宽度时自动切换一次设备按钮，
-     * 避免弹窗展开动画期间 clientWidth === 0 导致 Vditor 回退为 auto。
+     * 当配置了非 desktop 的 previewDevice 时，在 .vditor-preview 首次可见且宽度足够容纳目标设备宽
+     * （mobile >= 360px / tablet >= 780px）时自动切换一次设备按钮，
+     * 避免 Layer/Bootstrap 弹窗展开动画期间因宽度不足导致 Vditor 回退为 auto 并提前锁死重试。
      */
     function tryApplyPreviewDevice(entry) {
         if (
@@ -366,6 +433,7 @@
             || entry.previewDeviceApplied
             || !entry.previewDevice
             || entry.previewDevice === 'desktop'
+            || !ALLOWED_PREVIEW_DEVICES[entry.previewDevice]
             || !entry.container
         ) {
             return false;
@@ -376,22 +444,40 @@
             return false;
         }
 
+        var minRequiredWidth = entry.previewDevice === 'tablet' ? 780 : 360;
         var previewWidth = typeof previewEl.clientWidth === 'number' ? previewEl.clientWidth : 0;
         var parentWidth = (previewEl.parentElement && typeof previewEl.parentElement.clientWidth === 'number')
             ? previewEl.parentElement.clientWidth
             : previewWidth;
-        if (previewWidth <= 0 || parentWidth <= 0) {
+        if (previewWidth < minRequiredWidth || parentWidth < minRequiredWidth) {
             return false;
         }
 
         var btn = entry.container.querySelector('.vditor-preview__action button[data-type="' + entry.previewDevice + '"]');
-        if (!btn || typeof btn.click !== 'function') {
+        if (!btn) {
+            return false;
+        }
+
+        entry._autoClickingDevice = true;
+        var clicked = false;
+        try {
+            clicked = triggerVditorActionButton(btn);
+        } finally {
+            entry._autoClickingDevice = false;
+        }
+        if (!clicked) {
+            return false;
+        }
+
+        // 若 Vditor 内部因父容器瞬间宽度不足而回退为 width: auto，则保留观察器等待后续重试
+        var resetEl = typeof previewEl.querySelector === 'function' ? previewEl.querySelector('.vditor-reset') : null;
+        if (resetEl && resetEl.style && resetEl.style.width === 'auto') {
             return false;
         }
 
         entry.previewDeviceApplied = true;
         disconnectPreviewDeviceObserver(entry);
-        btn.click();
+        unbindPreviewActionListener(entry);
         return true;
     }
 
@@ -402,14 +488,31 @@
         if (tryApplyPreviewDevice(entry)) {
             return;
         }
-        if (typeof window.ResizeObserver === 'function' && entry.container) {
-            var previewEl = entry.container.querySelector('.vditor-preview');
-            if (previewEl) {
-                disconnectPreviewDeviceObserver(entry);
-                entry.previewObserver = new window.ResizeObserver(function () {
-                    tryApplyPreviewDevice(entry);
-                });
-                entry.previewObserver.observe(previewEl);
+        if (entry.container) {
+            var actionBar = entry.container.querySelector('.vditor-preview__action');
+            if (actionBar && typeof actionBar.addEventListener === 'function' && !entry.onManualPreviewAction) {
+                entry.previewActionEl = actionBar;
+                entry.onManualPreviewAction = function () {
+                    if (entry._autoClickingDevice) {
+                        return;
+                    }
+                    entry.previewDeviceApplied = true;
+                    disconnectPreviewDeviceObserver(entry);
+                    unbindPreviewActionListener(entry);
+                };
+                actionBar.addEventListener('click', entry.onManualPreviewAction, true);
+                actionBar.addEventListener('touchstart', entry.onManualPreviewAction, true);
+            }
+
+            if (typeof window.ResizeObserver === 'function') {
+                var previewEl = entry.container.querySelector('.vditor-preview');
+                if (previewEl) {
+                    disconnectPreviewDeviceObserver(entry);
+                    entry.previewObserver = new window.ResizeObserver(function () {
+                        tryApplyPreviewDevice(entry);
+                    });
+                    entry.previewObserver.observe(previewEl);
+                }
             }
         }
     }
@@ -443,15 +546,27 @@
         }
 
         var opts = cloneOptions(entry.options);
-        var effectiveDark = entry.themeMode === 'dark' || (entry.themeMode === 'auto' && dark);
+        var effectiveDark;
+        if (entry.explicitContentTheme === 'dark') {
+            effectiveDark = true;
+        } else if (
+            entry.explicitContentTheme === 'light'
+            || entry.explicitContentTheme === 'wechat'
+            || entry.explicitContentTheme === 'ant-design'
+        ) {
+            // 显式浅色内容主题（如 wechat）强制匹配浅色画布，避免暗黑模式下深字配深底不可读
+            effectiveDark = false;
+        } else {
+            effectiveDark = entry.themeMode === 'dark' || (entry.themeMode === 'auto' && dark);
+        }
         applyPreviewThemeClass(entry.wrapper, effectiveDark);
 
         if (entry.themeMode === 'auto') {
-            opts.mode = dark ? 'dark' : 'light';
+            opts.mode = effectiveDark ? 'dark' : 'light';
             opts.hljs = opts.hljs || {};
-            opts.hljs.style = dark ? 'github-dark' : 'github';
+            opts.hljs.style = effectiveDark ? 'github-dark' : 'github';
             opts.theme = opts.theme || {};
-            opts.theme.current = entry.explicitContentTheme || (dark ? 'dark' : 'light');
+            opts.theme.current = entry.explicitContentTheme || (effectiveDark ? 'dark' : 'light');
         } else if (entry.explicitContentTheme) {
             opts.theme = opts.theme || {};
             opts.theme.current = entry.explicitContentTheme;
@@ -521,6 +636,7 @@
         }
 
         disconnectPreviewDeviceObserver(entry);
+        unbindPreviewActionListener(entry);
         safeDestroyVditor(entry.vditor, entry.container);
 
         if (entry.wrapper && entry.wrapper._dcatVditor === entry.vditor) {
@@ -642,8 +758,10 @@
 
         var options = cloneOptions(config.options || {});
         var themeMode = config.themeMode || 'auto';
-        var previewDevice = config.previewDevice || 'desktop';
+        var rawPreviewDevice = String(config.previewDevice || 'desktop');
+        var previewDevice = ALLOWED_PREVIEW_DEVICES[rawPreviewDevice] ? rawPreviewDevice : 'desktop';
         var explicitContentTheme = config.explicitContentTheme || null;
+        var fetchPayload = config.fetchPayload ? String(config.fetchPayload) : '';
         var readOnly = Boolean(config.readOnly);
         var disabled = Boolean(config.disabled);
         var i18n = config.i18n || {};
@@ -695,6 +813,9 @@
             previewDevice: previewDevice,
             previewDeviceApplied: false,
             previewObserver: null,
+            previewActionEl: null,
+            onManualPreviewAction: null,
+            _autoClickingDevice: false,
             explicitContentTheme: explicitContentTheme,
             vditor: null,
             ready: false,
@@ -747,12 +868,13 @@
                     if (!dynamicHeaders['X-Requested-With']) {
                         dynamicHeaders['X-Requested-With'] = 'XMLHttpRequest';
                     }
-                    if (
-                        uploadOptsSnapshot.extraData
-                        && uploadOptsSnapshot.extraData._vditor_payload
-                        && !dynamicHeaders['X-Vditor-Payload']
-                    ) {
-                        dynamicHeaders['X-Vditor-Payload'] = uploadOptsSnapshot.extraData._vditor_payload;
+                    var payloadHeader = fetchPayload || (
+                        uploadOptsSnapshot.extraData && uploadOptsSnapshot.extraData._vditor_payload
+                            ? String(uploadOptsSnapshot.extraData._vditor_payload)
+                            : ''
+                    );
+                    if (payloadHeader && !dynamicHeaders['X-Vditor-Payload']) {
+                        dynamicHeaders['X-Vditor-Payload'] = payloadHeader;
                     }
                 }
                 return dynamicHeaders;
@@ -783,22 +905,81 @@
                 return true;
             };
 
+            var lastWarnedLinkToImgRaw = null;
+            function warnLinkToImgFailure(reason, failedUrl, showVditorTip) {
+                var safeReason = escapeUnsafeHtmlChars(reason || i18n.linkToImgFailed || 'Failed to fetch remote image.');
+                var safeUrl = failedUrl ? escapeUnsafeHtmlChars(failedUrl) : '';
+                var notice = safeUrl ? (safeReason + ' (' + safeUrl + ')') : safeReason;
+                if (showVditorTip && entry.vditor && typeof entry.vditor.tip === 'function') {
+                    entry.vditor.tip(notice, 4000);
+                }
+                if (window.Dcat && typeof window.Dcat.warning === 'function') {
+                    window.Dcat.warning(notice);
+                } else if (window.Dcat && typeof window.Dcat.error === 'function') {
+                    window.Dcat.error(notice);
+                }
+            }
+
+            // Vditor 4.0.1 在 linkToImgUrl 返回 code !== 0 时会直接 tip 并 return，不会触发 linkToImgCallback；
+            // 且在 IR 模式成功时会把 data.url 直接写入 innerHTML，因此在 linkToImgFormat 中同时完成失败告警与 URL 净化。
+            var userLinkToImgFormat = options.upload.linkToImgFormat;
+            options.upload.linkToImgFormat = function (responseText) {
+                var formatted = (typeof userLinkToImgFormat === 'function')
+                    ? userLinkToImgFormat(responseText)
+                    : responseText;
+                if (!formatted || typeof formatted !== 'string') {
+                    return formatted;
+                }
+                try {
+                    var parsed = JSON.parse(formatted);
+                    if (parsed && typeof parsed === 'object') {
+                        if (parsed.code === 0) {
+                            var resultUrl = parsed.data && typeof parsed.data.url === 'string' ? parsed.data.url : '';
+                            if (!isSafeImageResultUrl(resultUrl)) {
+                                var badMsg = escapeUnsafeHtmlChars(i18n.linkToImgFailed || 'Failed to fetch remote image.');
+                                warnLinkToImgFailure(badMsg, '', false);
+                                lastWarnedLinkToImgRaw = formatted;
+                                return JSON.stringify({
+                                    code: 1,
+                                    msg: badMsg,
+                                    data: { originalURL: '', url: '' }
+                                });
+                            }
+                            return formatted;
+                        }
+                        var failedUrl = (parsed.data && parsed.data.originalURL) ? String(parsed.data.originalURL) : '';
+                        var rawMsg = parsed.msg ? String(parsed.msg) : (i18n.linkToImgFailed || 'Failed to fetch remote image.');
+                        var safeMsg = escapeUnsafeHtmlChars(rawMsg);
+                        // Vditor 内部紧接着会调用 e.tip.show(n.msg)，此处仅弹 Dcat.warning 避免重复 tip
+                        warnLinkToImgFailure(safeMsg, failedUrl, false);
+                        lastWarnedLinkToImgRaw = formatted;
+                        if (safeMsg !== rawMsg) {
+                            parsed.msg = safeMsg;
+                            return JSON.stringify(parsed);
+                        }
+                    }
+                } catch (e) {
+                    // 非 JSON 交回 Vditor 默认处理
+                }
+                return formatted;
+            };
+
             var userLinkToImgCallback = options.upload.linkToImgCallback;
             options.upload.linkToImgCallback = function (responseText) {
                 syncToTextarea();
-                if (responseText) {
+                if (responseText && responseText !== lastWarnedLinkToImgRaw) {
                     try {
                         var parsed = JSON.parse(responseText);
                         if (parsed && typeof parsed === 'object' && parsed.code !== 0) {
                             var failedUrl = (parsed.data && parsed.data.originalURL) ? String(parsed.data.originalURL) : '';
                             var reason = parsed.msg ? String(parsed.msg) : (i18n.linkToImgFailed || 'Failed to fetch remote image.');
-                            var notice = failedUrl ? (reason + ' (' + failedUrl + ')') : reason;
-                            notifyWarning(entry.vditor, notice);
+                            warnLinkToImgFailure(reason, failedUrl, true);
                         }
                     } catch (e) {
                         // 忽略非 JSON 响应
                     }
                 }
+                lastWarnedLinkToImgRaw = null;
                 if (typeof userLinkToImgCallback === 'function') {
                     userLinkToImgCallback(responseText);
                 }
@@ -961,6 +1142,14 @@
             existing.options = cloneOptions(config.options || {});
             existing.themeMode = config.themeMode || 'auto';
             existing.explicitContentTheme = config.explicitContentTheme || null;
+            existing.lazy = Boolean(config.lazy);
+            if (existing.pendingLazy && (!existing.lazy || !existing.modalEl || isModalVisible(existing.modalEl))) {
+                existing.pendingLazy = false;
+                if (window.jQuery && existing.modalEl && existing.onModalShown) {
+                    window.jQuery(existing.modalEl).off('shown.bs.modal.dcatVditorPreview', existing.onModalShown);
+                    existing.onModalShown = null;
+                }
+            }
             if (!existing.pendingLazy) {
                 renderPreviewEntry(existing, isDarkMode(), true);
             }

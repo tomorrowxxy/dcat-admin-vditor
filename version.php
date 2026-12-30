@@ -10,4 +10,7 @@ return [
     '1.1.0' => [
         'Add previewDevice/previewMode/contentTheme APIs, optional built-in SSRF-hardened remote/Base64 image transfer (enableLinkToImg), and reusable lazy-rendering VditorPreview Widget.',
     ],
+    '1.1.1' => [
+        'Harden RemoteImageFetcher against SSRF/proxy/URL-parser/Base64-OOM/DOM-XSS bypasses, separate HMAC payload for linkToImgUrl, hook linkToImgFormat for Vditor 4.0.1 error notifications & URL validation, and fix previewDevice/dark-mode-wechat/Modal edge cases.',
+    ],
 ];

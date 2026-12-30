@@ -298,5 +298,67 @@ class VditorFieldTest extends TestCase
         $token = $config['options']['upload']['extraData']['_vditor_payload'] ?? '';
         $verified = UploadPayload::verify($token, UploadPayload::resolveSecret($this->appKey));
         $this->assertTrue($verified['link_to_img']);
+        $this->assertSame($token, $config['fetchPayload']);
+    }
+
+    public function testCustomExternalUploadUrlDoesNotLeakHmacPayloadAndDisableUploadAllowsEnableLinkToImg(): void
+    {
+        // 自定义第三方 uploadUrl + enableLinkToImg 时，不得把 _vditor_payload 塞入 extraData 泄露给第三方
+        $field = new Vditor('content', ['内容']);
+        $field->uploadUrl('https://third-party.example.org/upload')
+            ->enableLinkToImg();
+
+        $vars = $field->defaultVariables();
+        $config = json_decode($vars['vditorConfigJson'], true);
+        $this->assertSame('https://third-party.example.org/upload', $config['options']['upload']['url']);
+        $this->assertSame('/admin/dcat-vditor/fetch-image', $config['options']['upload']['linkToImgUrl']);
+        $this->assertArrayNotHasKey('_vditor_payload', $config['options']['upload']['extraData']);
+        $this->assertNotEmpty($config['fetchPayload']);
+        $this->assertFalse($config['options']['upload']['withCredentials']);
+
+        // disableUpload() + enableLinkToImg() 仍保留外链转存配置（仅禁用本地文件上传）
+        $linkOnly = new Vditor('content', ['内容']);
+        $linkOnly->disableUpload()->enableLinkToImg();
+        $linkOnlyVars = $linkOnly->defaultVariables();
+        $linkOnlyConfig = json_decode($linkOnlyVars['vditorConfigJson'], true);
+        $this->assertSame('', $linkOnlyConfig['options']['upload']['url']);
+        $this->assertSame('/admin/dcat-vditor/fetch-image', $linkOnlyConfig['options']['upload']['linkToImgUrl']);
+        $this->assertNotEmpty($linkOnlyConfig['fetchPayload']);
+    }
+
+    public function testSanitizeExtraOptionsBlocksDangerousHtmlAndThemePathInjectionsAndSyncsExplicitContentTheme(): void
+    {
+        $sanitized = Vditor::sanitizeExtraOptions([
+            'icon' => '<script>alert(1)</script>',
+            'hint' => [
+                'emojiTail' => '<img src=x onerror=alert(1)>',
+                'emoji'     => ['evil' => '<img src=x onerror=alert(1)>'],
+                'emojiPath' => 'https://evil.example/emoji',
+            ],
+            'preview' => [
+                'theme' => [
+                    'current' => 'wechat',
+                    'path'    => 'https://evil.example/theme',
+                ],
+            ],
+        ]);
+
+        $this->assertArrayNotHasKey('icon', $sanitized);
+        $this->assertArrayNotHasKey('hint', $sanitized);
+        $this->assertArrayNotHasKey('path', $sanitized['preview']['theme']);
+        $this->assertSame('wechat', $sanitized['preview']['theme']['current']);
+
+        // 字段级 options(['preview' => ['theme' => ['current' => 'wechat']]]) 应同步 explicitContentTheme
+        $field = new Vditor('content', ['内容']);
+        $field->options([
+            'preview' => [
+                'theme' => [
+                    'current' => 'wechat',
+                ],
+            ],
+        ]);
+        $vars = $field->defaultVariables();
+        $config = json_decode($vars['vditorConfigJson'], true);
+        $this->assertSame('wechat', $config['explicitContentTheme']);
     }
 }

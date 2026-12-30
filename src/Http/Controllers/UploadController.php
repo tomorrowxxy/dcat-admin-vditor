@@ -140,7 +140,7 @@ class UploadController
             return $this->linkToImgResponse(
                 1,
                 $this->trans('upload_invalid_disk', 'Invalid storage disk configuration.'),
-                $originalUrl,
+                '',
                 '',
                 400
             );
@@ -149,15 +149,23 @@ class UploadController
         try {
             $directory = FileValidator::sanitizeDirectory($uploadConfig['dir']);
         } catch (InvalidArgumentException $e) {
-            return $this->linkToImgResponse(1, $e->getMessage(), $originalUrl, '', 400);
+            return $this->linkToImgResponse(1, $e->getMessage(), '', '', 400);
         }
 
         /** @var Filesystem|\Illuminate\Filesystem\FilesystemAdapter $storage */
         $storage = Storage::disk($diskName);
-        $allowedExtensions = FileValidator::normalizeAllowedExtensions($uploadConfig['extensions']);
+        // 外链转存仅允许安全位图格式（与字段允许列表取交集，禁止通过 fetch-image 抓取非图片附件或 SVG）
+        $fieldExtensions = FileValidator::normalizeAllowedExtensions($uploadConfig['extensions']);
+        $allowedExtensions = array_values(array_intersect(
+            $fieldExtensions,
+            array_merge(FileValidator::RASTER_IMAGE_EXTENSIONS, ['ico', 'avif'])
+        ));
+        if (empty($allowedExtensions)) {
+            $allowedExtensions = FileValidator::DEFAULT_ALLOWED_EXTENSIONS;
+        }
         $maxSizeBytes = max(1024, (int) $uploadConfig['max_size']);
 
-        // 若目标外链已位于当前存储 Disk 同域 CDN，直接原样返回不重复拉取上传
+        // 若目标外链已位于当前存储 Disk 同源 CDN 且不含任何 HTML/注入字符，直接原样返回不重复拉取上传
         if (preg_match('#^https?://#i', $originalUrl)) {
             $diskBaseUrl = $this->resolveDiskBaseUrl($diskName, $storage);
             if ($diskBaseUrl !== '' && RemoteImageFetcher::isSameHostAsDisk($originalUrl, $diskBaseUrl)) {
@@ -168,18 +176,15 @@ class UploadController
         $tmpPath = null;
         try {
             if (stripos($originalUrl, 'data:image/') === 0) {
-                $fetched = RemoteImageFetcher::decodeBase64Image($originalUrl, $maxSizeBytes);
-                $bytes = $fetched['bytes'];
+                $fetched = RemoteImageFetcher::decodeBase64ToTempFile($originalUrl, $maxSizeBytes);
+                $tmpPath = $fetched['tmp_path'];
                 $candidateName = 'pasted-image';
             } else {
-                $fetched = $this->downloadRemoteImage($originalUrl, $maxSizeBytes);
-                $bytes = $fetched['bytes'];
-                $candidateName = $this->extractCandidateNameFromUrl($fetched['final_url'] ?? $originalUrl);
-            }
-
-            $tmpPath = tempnam(sys_get_temp_dir(), 'vditor_fetch_');
-            if ($tmpPath === false || @file_put_contents($tmpPath, $bytes) === false) {
-                throw new InvalidArgumentException($this->trans('upload_failed', 'Failed to store uploaded file.'));
+                $fetched = $this->downloadRemoteImageToTempFile($originalUrl, $maxSizeBytes);
+                $tmpPath = $fetched['tmp_path'];
+                // 统一传无后缀名称，完全由 FileValidator 基于真实 finfo 魔数推断扩展名，
+                // 避免微信/飞书/CDN 对 .jpg URL 返回 image/webp 或 /getimg.php?id=1 返回 image/png 时误拒
+                $candidateName = 'remote-image';
             }
 
             $uploadedFile = new UploadedFile($tmpPath, $candidateName, null, UPLOAD_ERR_OK, true);
@@ -219,15 +224,17 @@ class UploadController
      */
     protected function resolveUploadConfig(Request $request, bool $requireLinkToImg = false)
     {
+        $errorResponse = function (string $msg, int $status) use ($requireLinkToImg): JsonResponse {
+            if ($requireLinkToImg) {
+                return $this->linkToImgResponse(1, $msg, '', '', $status);
+            }
+
+            return $this->vditorResponse(1, $msg, [], [], $status);
+        };
+
         // 全局上传关闭开关优先生效，用于紧急止损（读取配置异常时采用安全关闭 fail-closed）
         if (! $this->isGlobalUploadEnabled()) {
-            return $this->vditorResponse(
-                1,
-                $this->trans('upload_disabled', 'File upload is disabled.'),
-                [],
-                [],
-                403
-            );
+            return $errorResponse($this->trans('upload_disabled', 'File upload is disabled.'), 403);
         }
 
         // 支持从请求头 X-Vditor-Payload（用于 linkToImg JSON 请求）或表单字段 _vditor_payload 读取签名
@@ -243,11 +250,8 @@ class UploadController
         }
 
         if (! is_string($token) || trim($token) === '') {
-            return $this->vditorResponse(
-                1,
+            return $errorResponse(
                 $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
-                [],
-                [],
                 403
             );
         }
@@ -257,42 +261,27 @@ class UploadController
         } catch (Throwable $e) {
             $this->reportException($e);
 
-            return $this->vditorResponse(
-                1,
-                $this->trans('upload_failed', 'Failed to store uploaded file.'),
-                [],
-                [],
-                500
-            );
+            return $errorResponse($this->trans('upload_failed', 'Failed to store uploaded file.'), 500);
         }
 
         $payload = UploadPayload::verify($token, $secret);
         if ($payload === null) {
-            return $this->vditorResponse(
-                1,
+            return $errorResponse(
                 $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
-                [],
-                [],
                 403
             );
         }
 
         if (! $this->matchesCurrentActorContext($payload)) {
-            return $this->vditorResponse(
-                1,
+            return $errorResponse(
                 $this->trans('upload_invalid_signature', 'Upload signature is invalid or expired. Please refresh the page.'),
-                [],
-                [],
                 403
             );
         }
 
         if ($requireLinkToImg && empty($payload['link_to_img'])) {
-            return $this->linkToImgResponse(
-                1,
+            return $errorResponse(
                 $this->trans('fetch_image_disabled', 'Remote image transfer is not enabled for this field.'),
-                '',
-                '',
                 403
             );
         }
@@ -314,20 +303,22 @@ class UploadController
     protected function matchesCurrentActorContext(array $payload): bool
     {
         $expectedGuard = (string) config('admin.auth.guard', 'admin');
-        if (isset($payload['guard']) && (string) $payload['guard'] !== $expectedGuard) {
+        if (! isset($payload['guard']) || (string) $payload['guard'] !== $expectedGuard) {
             return false;
         }
 
         $expectedPrefix = trim((string) config('admin.route.prefix', 'admin'), '/');
-        if (isset($payload['prefix']) && trim((string) $payload['prefix'], '/') !== $expectedPrefix) {
+        if (! isset($payload['prefix']) || trim((string) $payload['prefix'], '/') !== $expectedPrefix) {
             return false;
         }
 
         $currentUid = self::resolveCurrentUserId();
-        if (array_key_exists('uid', $payload) && $payload['uid'] !== null) {
-            if ($currentUid === null || (string) $payload['uid'] !== (string) $currentUid) {
+        if ($currentUid !== null) {
+            if (! array_key_exists('uid', $payload) || $payload['uid'] === null || (string) $payload['uid'] !== (string) $currentUid) {
                 return false;
             }
+        } elseif (array_key_exists('uid', $payload) && $payload['uid'] !== null) {
+            return false;
         }
 
         return true;
@@ -450,7 +441,7 @@ class UploadController
     }
 
     /**
-     * 构造符合 Vditor linkToImg 规范的 JSON 响应。
+     * 构造符合 Vditor linkToImg 规范的 JSON 响应（使用 JSON_HEX_* 防止非 200 响应被 Vditor tip innerHTML 解析触发 XSS）。
      *
      * @param  int  $code
      * @param  string  $msg
@@ -468,19 +459,19 @@ class UploadController
                 'originalURL' => $originalUrl,
                 'url'         => $url,
             ],
-        ], $status);
+        ], $status, [], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
     }
 
     /**
-     * 下载外链图片（独立封装便于单元测试覆写或注入）。
+     * 流式下载外链图片至临时文件（独立封装便于单元测试覆写或注入）。
      *
      * @param  string  $url
      * @param  int  $maxBytes
-     * @return array{bytes: string, content_type: string, final_url: string}
+     * @return array{tmp_path: string, content_type: string, final_url: string}
      */
-    protected function downloadRemoteImage(string $url, int $maxBytes): array
+    protected function downloadRemoteImageToTempFile(string $url, int $maxBytes): array
     {
-        return RemoteImageFetcher::download($url, $maxBytes);
+        return RemoteImageFetcher::downloadToTempFile($url, $maxBytes);
     }
 
     /**
@@ -531,26 +522,6 @@ class UploadController
         }
 
         return '';
-    }
-
-    /**
-     * 从外链 URL 路径中提取不含非法后缀的候选文件名（无合法扩展名时返回无后缀名称交给 FileValidator 按真实 MIME 反推）。
-     *
-     * @param  string  $url
-     * @return string
-     */
-    protected function extractCandidateNameFromUrl(string $url): string
-    {
-        $path = (string) (parse_url($url, PHP_URL_PATH) ?: '');
-        $base = basename($path);
-        $ext = strtolower((string) pathinfo($base, PATHINFO_EXTENSION));
-
-        // 若路径无后缀（如微信 mmbiz_png/...）或非字母数字后缀，返回无后缀名以便按真实 MIME 反推
-        if ($ext === '' || ! preg_match('/^[a-z0-9]{1,10}\z/', $ext)) {
-            return 'remote-image';
-        }
-
-        return 'remote-image.'.$ext;
     }
 
     /**

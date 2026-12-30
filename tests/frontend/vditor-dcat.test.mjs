@@ -557,19 +557,37 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     env.window.jQuery(env.document).trigger('dark-mode.shown');
     assert.equal(ed.themeCalls.at(-1).contentTheme, 'wechat');
 
-    // 同源 setHeaders 应自动携带 X-Vditor-Payload
+    // 同源 setHeaders 应自动携带 X-Vditor-Payload（支持独立 fetchPayload 字段）
     assert.equal(ed.options.upload.setHeaders()['X-Vditor-Payload'], 'signed-payload-123');
 
-    // linkToImg 失败回调应提示清晰告警
-    ed.options.upload.linkToImgCallback(JSON.stringify({
+    // Vditor 4.0.1 在 code !== 0 时仅调用 linkToImgFormat 而跳过 linkToImgCallback：
+    // 验证 linkToImgFormat 能触发 Dcat.warning 且对恶意 HTML 做转义
+    const errRaw = JSON.stringify({
         code: 1,
-        msg: 'HTTP 403',
+        msg: '<img src=x onerror=alert(1)> HTTP 403',
         data: { originalURL: 'https://mmbiz.qpic.cn/test' },
-    }));
+    });
+    const formattedErr = ed.options.upload.linkToImgFormat(errRaw);
+    assert.equal(formattedErr.includes('<img'), false);
     assert.equal(env.dcatWarnings.at(-1).includes('HTTP 403'), true);
     assert.equal(env.dcatWarnings.at(-1).includes('https://mmbiz.qpic.cn/test'), true);
+    assert.equal(env.dcatWarnings.at(-1).includes('<img'), false);
 
-    // Modal 完全展开且有宽度后，自动点击一次 mobile 按钮，后续再次触发不再重复点击
+    // 校验 linkToImgFormat 拦截危险 data.url（防止 Vditor IR 模式 innerHTML 触发 DOM XSS）
+    const unsafeSuccess = ed.options.upload.linkToImgFormat(JSON.stringify({
+        code: 0,
+        msg: '',
+        data: { originalURL: 'https://a.test/1.png', url: 'https://a.test/1.png<img src=x onerror=alert(1)>' },
+    }));
+    assert.equal(JSON.parse(unsafeSuccess).code, 1);
+
+    // Layer 弹窗展开动画中间帧（width=100 < 360）不得提前锁死 previewDeviceApplied
+    container.clientWidth = 100;
+    previewEl.clientWidth = 100;
+    env.window.jQuery(modal).trigger('shown.bs.modal');
+    assert.equal(mobileClicks, 0);
+
+    // Modal 完全展开且宽度 >= 360px 后，自动点击一次 mobile 按钮，后续再次触发不再重复点击
     container.clientWidth = 800;
     previewEl.clientWidth = 400;
     env.window.jQuery(modal).trigger('shown.bs.modal');
@@ -577,7 +595,8 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     env.window.jQuery(modal).trigger('shown.bs.modal');
     assert.equal(mobileClicks, 1);
 
-    // 隐藏 Modal 内的 VditorPreview 默认懒渲染，直到 shown.bs.modal 触发才渲染
+    // 隐藏 Modal 内的 VditorPreview 默认懒渲染，直到 shown.bs.modal 触发才渲染；
+    // 且暗黑模式下显式 contentTheme='wechat' 必须使用浅色画布（--classic），防止深字配深底不可读
     const lazyModal = env.createElement('div', 'modal');
     const lazyPreview = env.createElement('div', 'dcat-vditor-preview');
     lazyPreview.setAttribute('data-vditor-config', JSON.stringify({
@@ -602,6 +621,45 @@ function createMockEnv({ darkMode = false, dcatToken = 'csrf-token-xyz', asyncAf
     assert.equal(env.previewCalls.length, beforeCount + 1);
     assert.equal(env.previewCalls.at(-1).md, '# 懒渲染弹窗正文');
     assert.equal(env.previewCalls.at(-1).opts.theme.current, 'wechat');
+    assert.equal(lazyPreview.classList.contains('dcat-vditor-preview--classic'), true);
+    assert.equal(lazyPreview.classList.contains('dcat-vditor-preview--dark'), false);
+
+    // 仅启用 linkToImg（无 extraData）时也能通过独立 fetchPayload 注入 X-Vditor-Payload
+    const linkOnlyWrapper = env.createElement('div', 'dcat-vditor-field');
+    linkOnlyWrapper.appendChild(env.createElement('div', 'dcat-vditor-container'));
+    linkOnlyWrapper.appendChild(env.createElement('textarea', 'dcat-vditor-textarea'));
+    env.body.appendChild(linkOnlyWrapper);
+    const linkOnlyEd = env.window.DcatVditor.mount(linkOnlyWrapper, {
+        fetchPayload: 'fetch-only-token-999',
+        options: {
+            upload: {
+                url: '',
+                linkToImgUrl: '/admin/dcat-vditor/fetch-image',
+            },
+        },
+    });
+    assert.equal(linkOnlyEd.options.upload.setHeaders()['X-Vditor-Payload'], 'fetch-only-token-999');
+
+    // display: flex 的可见 Modal（通过 getComputedStyle 判断）应立即渲染而非卡在懒加载
+    env.window.getComputedStyle = (el) => ({ display: el.style.display || 'none' });
+    const flexModal = env.createElement('div', 'modal');
+    flexModal.style.display = 'flex';
+    const flexPreview = env.createElement('div', 'dcat-vditor-preview');
+    flexPreview.setAttribute('data-vditor-config', JSON.stringify({
+        lazy: true,
+        themeMode: 'classic',
+        options: { cdn: '/vendor/vditor' },
+    }));
+    flexPreview.appendChild(env.createElement('div', 'dcat-vditor-preview-render'));
+    const flexSrc = env.createElement('textarea', 'dcat-vditor-preview-source');
+    flexSrc.value = 'Flex Modal 正文';
+    flexPreview.appendChild(flexSrc);
+    flexModal.appendChild(flexPreview);
+    env.body.appendChild(flexModal);
+
+    const beforeFlex = env.previewCalls.length;
+    env.window.DcatVditor.preview(flexPreview);
+    assert.equal(env.previewCalls.length, beforeFlex + 1);
 }
 
 console.log('All frontend tests passed (5/5 groups).');

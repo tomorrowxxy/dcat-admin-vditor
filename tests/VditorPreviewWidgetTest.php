@@ -53,14 +53,18 @@ class VditorPreviewWidgetTest extends TestCase
     {
         $widget = VditorPreview::make('hello')
             ->width('640px')
+            ->width('0px') // 0 宽度应被拒绝
             ->width('100px; background: url(javascript:alert(1))') // 非法 CSS 注入应被忽略
+            ->options(['theme' => ['current' => 'wechat']])
             ->lazy(false);
 
         $config = $widget->buildPreviewConfig();
         $this->assertFalse($config['lazy']);
+        $this->assertSame('wechat', $config['explicitContentTheme']);
 
         $rendered = json_decode((string) $widget->render(), true);
         $this->assertStringContainsString('max-width: 640px;', $rendered['data']['wrapperStyle']);
+        $this->assertStringNotContainsString('max-width: 0px', $rendered['data']['wrapperStyle']);
         $this->assertStringNotContainsString('javascript:', $rendered['data']['wrapperStyle']);
     }
 }

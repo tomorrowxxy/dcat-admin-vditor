@@ -132,7 +132,7 @@ class VditorPreview implements Renderable
             $this->width = $px.'px';
         } else {
             $clean = trim((string) $width);
-            if ($clean !== '' && preg_match('/^[0-9]+(?:\.[0-9]+)?(?:px|%|rem|em|vw)\z/i', $clean)) {
+            if ($clean !== '' && preg_match('/^([0-9]+(?:\.[0-9]+)?)(?:px|%|rem|em|vw)\z/i', $clean, $m) && (float) $m[1] > 0) {
                 $this->width = $clean;
             }
         }
@@ -267,10 +267,20 @@ class VditorPreview implements Renderable
 
         $merged['lang'] = FormVditor::resolveLocale((string) ($merged['lang'] ?? 'auto'));
 
+        $explicitContentTheme = $this->explicitContentTheme;
+        if (
+            $explicitContentTheme === null
+            && isset($this->options['theme']['current'])
+            && is_string($this->options['theme']['current'])
+            && $this->options['theme']['current'] !== ''
+        ) {
+            $explicitContentTheme = $this->options['theme']['current'];
+        }
+
         return [
             'options'              => $merged,
             'themeMode'            => $themeMode,
-            'explicitContentTheme' => $this->explicitContentTheme,
+            'explicitContentTheme' => $explicitContentTheme,
             'lazy'                 => $this->lazy,
         ];
     }

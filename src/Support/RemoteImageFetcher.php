@@ -7,13 +7,18 @@ use RuntimeException;
 
 /**
  * 外链图片与 Base64 图片安全抓取工具。
- * 提供严格的 SSRF 防护（IPv4/IPv6/IPv4-mapped IPv6 内网与保留段拦截、CURLOPT_RESOLVE 锁定公网 IP 防 DNS Rebinding、
- * 逐跳校验重定向、流式硬限响应体积与超时控制）。
+ * 提供生产级 SSRF 与 DoS 防护：
+ * - 拒绝控制字符/反斜杠/用户信息，按 RFC 规则重构规范化 URL，消除 parse_url 与 libcurl 解析差异；
+ * - 显式禁用 cURL 环境变量代理（CURLOPT_PROXY => '' / CURLOPT_NOPROXY => '*'），防止代理绕过 IP 绑定；
+ * - 基于 inet_pton() 二进制前缀拦截全部 IPv4/IPv6 私有、回环、链路本地、云元数据、CGNAT、6to4、Teredo、NAT64 与映射地址；
+ * - IPv4 优先并通过 CURLOPT_RESOLVE 绑定已校验公网 IP 列表防 DNS Rebinding，同时兼容 IPv6 字面量；
+ * - 禁用自动跟随重定向，手工逐跳校验目标主机/IP（最多 3 跳），累计总超时预算并启用低速超时；
+ * - 流式直写临时文件并硬限字节数，杜绝内存放大 OOM DoS。
  */
 class RemoteImageFetcher
 {
     /**
-     * 默认超时时间（秒）。
+     * 默认总超时预算（秒）。
      */
     const DEFAULT_TIMEOUT = 15;
 
@@ -23,7 +28,52 @@ class RemoteImageFetcher
     const MAX_REDIRECTS = 3;
 
     /**
-     * 判断目标 URL 的 host（含端口）是否与当前存储 Disk 的 URL host 一致，一致时可直接跳过重复转存。
+     * IPv4 禁止访问的 CIDR 列表（二进制前缀校验，不依赖不同 PHP 版本的 filter_var 差异）。
+     *
+     * @var array<int, array{0: string, 1: int}>
+     */
+    const BLOCKED_IPV4_CIDRS = [
+        ['0.0.0.0', 8],          // Current network
+        ['10.0.0.0', 8],         // Private RFC 1918
+        ['100.64.0.0', 10],      // CGNAT RFC 6598
+        ['127.0.0.0', 8],        // Loopback
+        ['169.254.0.0', 16],     // Link-local / Cloud metadata
+        ['172.16.0.0', 12],      // Private RFC 1918
+        ['192.0.0.0', 24],       // IETF protocol assignments
+        ['192.0.2.0', 24],       // TEST-NET-1
+        ['192.168.0.0', 16],     // Private RFC 1918
+        ['198.18.0.0', 15],      // Benchmarking
+        ['198.51.100.0', 24],    // TEST-NET-2
+        ['203.0.113.0', 24],     // TEST-NET-3
+        ['224.0.0.0', 4],        // Multicast
+        ['240.0.0.0', 4],        // Reserved / Broadcast
+    ];
+
+    /**
+     * IPv6 禁止访问的 CIDR 列表（覆盖回环、未指定、链路本地、唯一本地、站点本地、多播、NAT64、6to4、Teredo、文档/保留段等）。
+     *
+     * @var array<int, array{0: string, 1: int}>
+     */
+    const BLOCKED_IPV6_CIDRS = [
+        ['::', 96],              // Unspecified, loopback (::1), IPv4-compatible
+        ['::ffff:0:0', 96],      // IPv4-mapped IPv6
+        ['::ffff:0:0:0', 96],    // IPv4-translated IPv6
+        ['64:ff9b::', 96],       // NAT64 well-known prefix
+        ['64:ff9b:1::', 48],     // NAT64 local-use prefix
+        ['100::', 64],           // Discard-Only
+        ['2001::', 32],          // Teredo tunneling
+        ['2001:10::', 28],       // ORCHID
+        ['2001:20::', 28],       // ORCHIDv2
+        ['2001:db8::', 32],      // Documentation
+        ['2002::', 16],          // 6to4 tunneling (can embed private IPv4)
+        ['fc00::', 7],           // Unique local (ULA)
+        ['fe80::', 10],          // Link-local
+        ['fec0::', 10],          // Deprecated site-local
+        ['ff00::', 8],           // Multicast
+    ];
+
+    /**
+     * 判断目标 URL 是否与当前存储 Disk 的 URL 同源（严格比对 scheme、规范化 host 与默认端口，拒绝含危险字符或 userinfo 的 URL）。
      *
      * @param  string  $url
      * @param  string  $diskUrl
@@ -37,48 +87,78 @@ class RemoteImageFetcher
             return false;
         }
 
+        // 拒绝包含 HTML/引号/空白/反斜杠/控制字符的 URL，防止直返给前端触发 DOM XSS
+        if (preg_match('/[\x00-\x20\x7F<>"\'\\\\]/', $url)) {
+            return false;
+        }
+
         $parsedUrl = @parse_url($url);
         $parsedDisk = @parse_url($diskUrl);
 
         if (
             ! is_array($parsedUrl)
             || ! is_array($parsedDisk)
+            || empty($parsedUrl['scheme'])
+            || empty($parsedDisk['scheme'])
             || empty($parsedUrl['host'])
             || empty($parsedDisk['host'])
+            || isset($parsedUrl['user'])
+            || isset($parsedUrl['pass'])
         ) {
             return false;
         }
 
-        if (strtolower((string) $parsedUrl['host']) !== strtolower((string) $parsedDisk['host'])) {
+        $urlScheme = strtolower((string) $parsedUrl['scheme']);
+        $diskScheme = strtolower((string) $parsedDisk['scheme']);
+        if (! in_array($urlScheme, ['http', 'https'], true) || $urlScheme !== $diskScheme) {
             return false;
         }
 
-        $urlPort = $parsedUrl['port'] ?? null;
-        $diskPort = $parsedDisk['port'] ?? null;
+        $urlHost = rtrim(strtolower((string) $parsedUrl['host']), '.');
+        $diskHost = rtrim(strtolower((string) $parsedDisk['host']), '.');
+        if ($urlHost === '' || $urlHost !== $diskHost) {
+            return false;
+        }
+
+        $defaultPort = $urlScheme === 'https' ? 443 : 80;
+        $urlPort = isset($parsedUrl['port']) ? (int) $parsedUrl['port'] : $defaultPort;
+        $diskPort = isset($parsedDisk['port']) ? (int) $parsedDisk['port'] : $defaultPort;
 
         return $urlPort === $diskPort;
     }
 
     /**
-     * 解码 data:image/...;base64,... 数据并限制最大字节数。
+     * 解码 data:image/...;base64,... 并直接写入临时文件，避免全量正则捕获导致内存放大 DoS。
      *
      * @param  string  $dataUri
      * @param  int  $maxBytes
-     * @return array{bytes: string, mime: string}
+     * @return array{tmp_path: string, mime: string}
      */
-    public static function decodeBase64Image(string $dataUri, int $maxBytes): array
+    public static function decodeBase64ToTempFile(string $dataUri, int $maxBytes): array
     {
-        if (! preg_match('/^data:(image\/[a-z0-9.+-]+);base64,(.+)\z/is', trim($dataUri), $matches)) {
+        // 先检查总字符串长度上限（放宽少量前缀和换行开销），阻断超大载荷消耗内存
+        $maxEncodedLen = (int) ceil($maxBytes * 4 / 3) + 1024;
+        if (strlen($dataUri) > $maxEncodedLen) {
+            $maxMb = round($maxBytes / 1024 / 1024, 2);
+            throw new InvalidArgumentException("Image exceeds maximum allowed size ({$maxMb}MB).");
+        }
+
+        $trimmed = trim($dataUri);
+        $markerPos = stripos($trimmed, ';base64,');
+        if ($markerPos === false || stripos($trimmed, 'data:') !== 0) {
             throw new InvalidArgumentException('Invalid Base64 image data URI.');
         }
 
-        $mime = strtolower($matches[1]);
-        $rawBase64 = preg_replace('/\s+/', '', $matches[2]);
-        if ($rawBase64 === '' || $rawBase64 === null) {
+        $mime = strtolower(substr($trimmed, 5, $markerPos - 5));
+        if (! preg_match('/^image\/[a-z0-9.+-]+\z/', $mime)) {
+            throw new InvalidArgumentException('Invalid Base64 image MIME type.');
+        }
+
+        $rawBase64 = str_replace(["\r", "\n", ' ', "\t"], '', substr($trimmed, $markerPos + 8));
+        if ($rawBase64 === '') {
             throw new InvalidArgumentException('Base64 image data is empty.');
         }
 
-        // 先基于 Base64 编码长度预估解码体积，避免超大字符串消耗内存
         $estimatedBytes = (int) floor(strlen($rawBase64) * 3 / 4);
         if ($estimatedBytes > $maxBytes + 4) {
             $maxMb = round($maxBytes / 1024 / 1024, 2);
@@ -95,14 +175,46 @@ class RemoteImageFetcher
             throw new InvalidArgumentException("Image exceeds maximum allowed size ({$maxMb}MB).");
         }
 
+        $tmpPath = tempnam(sys_get_temp_dir(), 'vditor_b64_');
+        if ($tmpPath === false || @file_put_contents($tmpPath, $decoded) === false) {
+            if (is_string($tmpPath) && is_file($tmpPath)) {
+                @unlink($tmpPath);
+            }
+            throw new RuntimeException('Failed to write decoded image to temporary file.');
+        }
+
         return [
-            'bytes' => $decoded,
-            'mime'  => $mime,
+            'tmp_path' => $tmpPath,
+            'mime'     => $mime,
         ];
     }
 
     /**
-     * 严格校验 IP 是否为可安全访问的公网单播地址（拦截所有内网、回环、链路本地、CGNAT、云元数据与 IPv4-mapped IPv6）。
+     * 兼容旧测试签名：解码 Base64 返回字节数组（内部先执行低内存上限校验）。
+     *
+     * @param  string  $dataUri
+     * @param  int  $maxBytes
+     * @return array{bytes: string, mime: string}
+     */
+    public static function decodeBase64Image(string $dataUri, int $maxBytes): array
+    {
+        $res = self::decodeBase64ToTempFile($dataUri, $maxBytes);
+        try {
+            $bytes = (string) file_get_contents($res['tmp_path']);
+
+            return [
+                'bytes' => $bytes,
+                'mime'  => $res['mime'],
+            ];
+        } finally {
+            if (is_file($res['tmp_path'])) {
+                @unlink($res['tmp_path']);
+            }
+        }
+    }
+
+    /**
+     * 严格校验 IP 是否为公网单播地址（纯二进制 CIDR 匹配，兼容 PHP 7.4~8.5 全部版本）。
      *
      * @param  string  $ip
      * @return bool
@@ -119,61 +231,78 @@ class RemoteImageFetcher
             return false;
         }
 
-        // 处理 IPv4-mapped IPv6（::ffff:a.b.c.d），还原为 IPv4 再校验
-        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
-            $mappedIpv4 = @inet_ntop(substr($packed, 12, 4));
-            if ($mappedIpv4 === false) {
-                return false;
+        $len = strlen($packed);
+        if ($len === 4) {
+            foreach (self::BLOCKED_IPV4_CIDRS as [$network, $prefixLen]) {
+                if (self::ipInCidr($packed, $network, $prefixLen)) {
+                    return false;
+                }
             }
 
-            return self::validatePublicIp($mappedIpv4);
+            return true;
         }
 
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-            return false;
+        if ($len === 16) {
+            foreach (self::BLOCKED_IPV6_CIDRS as [$network, $prefixLen]) {
+                if (self::ipInCidr($packed, $network, $prefixLen)) {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
-        // 额外拦截 CGNAT 100.64.0.0/10（部分 PHP/OS 的 NO_PRIV_RANGE 未涵盖）及多播地址 224.0.0.0/4
-        if (strlen($packed) === 4) {
-            $first = ord($packed[0]);
-            $second = ord($packed[1]);
-            if ($first === 100 && $second >= 64 && $second <= 127) {
-                return false;
-            }
-            if ($first >= 224) {
-                return false;
-            }
-        }
-
-        // 额外拦截 IPv6 多播 ff00::/8、唯一本地 fc00::/7 与链路本地 fe80::/10
-        if (strlen($packed) === 16) {
-            $first = ord($packed[0]);
-            $second = ord($packed[1]);
-            if ($first === 0xff) {
-                return false;
-            }
-            if (($first & 0xfe) === 0xfc) {
-                return false;
-            }
-            if ($first === 0xfe && ($second & 0xc0) === 0x80) {
-                return false;
-            }
-        }
-
-        return true;
+        return false;
     }
 
     /**
-     * 解析域名并校验所有返回 IP 均为公网地址，返回用于 CURLOPT_RESOLVE 锁定的首个安全 IP。
+     * 二进制前缀 CIDR 匹配。
+     *
+     * @param  string  $packedIp
+     * @param  string  $networkIp
+     * @param  int  $prefixLen
+     * @return bool
+     */
+    protected static function ipInCidr(string $packedIp, string $networkIp, int $prefixLen): bool
+    {
+        $packedNet = @inet_pton($networkIp);
+        if ($packedNet === false || strlen($packedNet) !== strlen($packedIp)) {
+            return false;
+        }
+
+        $fullBytes = intdiv($prefixLen, 8);
+        $remainingBits = $prefixLen % 8;
+
+        if ($fullBytes > 0 && substr($packedIp, 0, $fullBytes) !== substr($packedNet, 0, $fullBytes)) {
+            return false;
+        }
+
+        if ($remainingBits === 0) {
+            return true;
+        }
+
+        $mask = (0xff << (8 - $remainingBits)) & 0xff;
+
+        return (ord($packedIp[$fullBytes]) & $mask) === (ord($packedNet[$fullBytes]) & $mask);
+    }
+
+    /**
+     * 解析域名并校验所有返回 IP 均为公网地址；返回按 IPv4 优先排序的安全 IP 列表。
      *
      * @param  string  $host
      * @param  callable|null  $dnsResolver
-     * @return string
+     * @return array{is_ip: bool, ips: string[]}
      */
-    public static function resolveAndValidateHost(string $host, ?callable $dnsResolver = null): string
+    public static function resolveAndValidateHostIps(string $host, ?callable $dnsResolver = null): array
     {
-        $host = strtolower(trim($host, " \t\n\r\0\x0B[]"));
-        if ($host === '' || $host === 'localhost' || substr($host, -6) === '.local' || substr($host, -9) === '.internal') {
+        $host = rtrim(strtolower(trim($host, " \t\n\r\0\x0B[]")), '.');
+        if (
+            $host === ''
+            || $host === 'localhost'
+            || substr($host, -10) === '.localhost'
+            || substr($host, -6) === '.local'
+            || substr($host, -9) === '.internal'
+        ) {
             throw new InvalidArgumentException('Remote host is not allowed.');
         }
 
@@ -182,34 +311,64 @@ class RemoteImageFetcher
                 throw new InvalidArgumentException('Private or reserved IP addresses are not allowed.');
             }
 
-            return $host;
+            return ['is_ip' => true, 'ips' => [$host]];
         }
 
-        $ips = $dnsResolver !== null ? (array) $dnsResolver($host) : self::resolveDnsIps($host);
-        if (empty($ips)) {
+        // 严格限定 ASCII RFC 1123 域名字符，防止 Unicode/IDN/反斜杠/冒号造成解析器差异
+        if (! preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z/', $host)) {
+            throw new InvalidArgumentException('Remote host format is invalid.');
+        }
+
+        $rawIps = $dnsResolver !== null ? (array) $dnsResolver($host) : self::resolveDnsIps($host);
+        if (empty($rawIps)) {
             throw new InvalidArgumentException('Failed to resolve remote image host.');
         }
 
-        foreach ($ips as $ip) {
+        $ipv4 = [];
+        $ipv6 = [];
+        foreach ($rawIps as $ip) {
             if (! is_string($ip) || ! self::validatePublicIp($ip)) {
                 throw new InvalidArgumentException('Remote host resolved to a private or reserved IP address.');
             }
+            if (strpos($ip, ':') === false) {
+                $ipv4[] = $ip;
+            } else {
+                $ipv6[] = $ip;
+            }
         }
 
-        return (string) $ips[0];
+        // IPv4 优先，避免双栈 CDN 在无 IPv6 出口的服务器上连不通
+        return [
+            'is_ip' => false,
+            'ips'   => array_values(array_unique(array_merge($ipv4, $ipv6))),
+        ];
     }
 
     /**
-     * 使用 ext-curl 安全下载外链图片（锁定公网 IP 防 DNS Rebinding + 手工逐跳校验重定向 + 流式限制体积）。
+     * 兼容辅助方法：解析并校验主机名，返回首选公网 IP（IPv4 优先）。
+     *
+     * @param  string  $host
+     * @param  callable|null  $dnsResolver
+     * @return string
+     */
+    public static function resolveAndValidateHost(string $host, ?callable $dnsResolver = null): string
+    {
+        $resolved = self::resolveAndValidateHostIps($host, $dnsResolver);
+
+        return $resolved['ips'][0];
+    }
+
+    /**
+     * 使用 ext-curl 安全流式下载外链图片至临时文件（防代理绕过、防 DNS Rebinding、防解析差异、逐跳防 SSRF、总超时预算）。
      *
      * @param  string  $url
      * @param  int  $maxBytes
      * @param  int  $timeout
      * @param  int  $maxRedirects
      * @param  callable|null  $dnsResolver
-     * @return array{bytes: string, content_type: string, final_url: string}
+     * @return array{tmp_path: string, content_type: string, final_url: string}
      */
-    public static function download(
+    public static function downloadToTempFile(
         string $url,
         int $maxBytes,
         int $timeout = self::DEFAULT_TIMEOUT,
@@ -220,55 +379,56 @@ class RemoteImageFetcher
             throw new RuntimeException('PHP curl extension is required to fetch remote images.');
         }
 
+        $deadline = microtime(true) + max(1, $timeout);
         $currentUrl = trim($url);
+
         for ($hop = 0; $hop <= $maxRedirects; $hop++) {
-            $parsed = @parse_url($currentUrl);
-            if (! is_array($parsed)) {
-                throw new InvalidArgumentException('Invalid remote image URL.');
+            $remainingTimeout = (int) ceil($deadline - microtime(true));
+            if ($remainingTimeout <= 0) {
+                throw new InvalidArgumentException('Remote image request timed out.');
             }
 
-            $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
-            if (! in_array($scheme, ['http', 'https'], true)) {
-                throw new InvalidArgumentException('Only http and https image URLs are allowed.');
-            }
+            $normalized = self::parseAndNormalizeUrl($currentUrl);
+            $resolved = self::resolveAndValidateHostIps($normalized['host'], $dnsResolver);
 
-            $host = (string) ($parsed['host'] ?? '');
-            if ($host === '') {
-                throw new InvalidArgumentException('Remote image URL host is missing.');
-            }
-
-            if (isset($parsed['user']) || isset($parsed['pass'])) {
-                throw new InvalidArgumentException('Credentials in remote image URL are not allowed.');
-            }
-
-            $port = isset($parsed['port']) ? (int) $parsed['port'] : ($scheme === 'https' ? 443 : 80);
-            if ($port < 1 || $port > 65535) {
-                throw new InvalidArgumentException('Invalid port in remote image URL.');
-            }
-
-            $pinnedIp = self::resolveAndValidateHost($host, $dnsResolver);
-            $result = self::executeCurlHop($currentUrl, $host, $port, $pinnedIp, $maxBytes, $timeout);
+            $result = self::executeCurlHop(
+                $normalized['url'],
+                $normalized['host'],
+                $normalized['port'],
+                $resolved['is_ip'] ? [] : $resolved['ips'],
+                $maxBytes,
+                $remainingTimeout
+            );
 
             if (in_array($result['status'], [301, 302, 303, 307, 308], true) && $result['location'] !== '') {
+                if (is_file($result['tmp_path'])) {
+                    @unlink($result['tmp_path']);
+                }
                 if ($hop >= $maxRedirects) {
                     throw new InvalidArgumentException('Too many redirects while fetching remote image.');
                 }
-                $currentUrl = self::resolveRedirectUrl($currentUrl, $result['location']);
+                $currentUrl = self::resolveRedirectUrl($normalized['url'], $result['location']);
                 continue;
             }
 
             if ($result['status'] < 200 || $result['status'] >= 300) {
+                if (is_file($result['tmp_path'])) {
+                    @unlink($result['tmp_path']);
+                }
                 throw new InvalidArgumentException("Failed to fetch remote image (HTTP {$result['status']}).");
             }
 
-            if ($result['bytes'] === '') {
+            if (! is_file($result['tmp_path']) || (int) filesize($result['tmp_path']) <= 0) {
+                if (is_file($result['tmp_path'])) {
+                    @unlink($result['tmp_path']);
+                }
                 throw new InvalidArgumentException('Remote image response is empty.');
             }
 
             return [
-                'bytes'        => $result['bytes'],
+                'tmp_path'     => $result['tmp_path'],
                 'content_type' => $result['content_type'],
-                'final_url'    => $currentUrl,
+                'final_url'    => $normalized['url'],
             ];
         }
 
@@ -276,49 +436,117 @@ class RemoteImageFetcher
     }
 
     /**
-     * 执行单跳 cURL 请求，使用 CURLOPT_RESOLVE 绑定已校验公网 IP 并流式限制响应体大小。
+     * 校验并规范化重组 HTTP(S) URL，彻底消除 PHP parse_url 与 libcurl 之间的 URL 解析差异。
+     *
+     * @param  string  $url
+     * @return array{url: string, scheme: string, host: string, port: int}
+     */
+    public static function parseAndNormalizeUrl(string $url): array
+    {
+        $url = trim($url);
+        if ($url === '' || preg_match('/[\x00-\x20\x7F\\\\#]/', $url)) {
+            throw new InvalidArgumentException('Invalid remote image URL.');
+        }
+
+        $parsed = @parse_url($url);
+        if (! is_array($parsed)) {
+            throw new InvalidArgumentException('Invalid remote image URL.');
+        }
+
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            throw new InvalidArgumentException('Only http and https image URLs are allowed.');
+        }
+
+        if (isset($parsed['user']) || isset($parsed['pass'])) {
+            throw new InvalidArgumentException('Credentials in remote image URL are not allowed.');
+        }
+
+        $rawHost = (string) ($parsed['host'] ?? '');
+        $host = rtrim(strtolower(trim($rawHost, '[]')), '.');
+        if ($host === '') {
+            throw new InvalidArgumentException('Remote image URL host is missing.');
+        }
+
+        $defaultPort = $scheme === 'https' ? 443 : 80;
+        $port = isset($parsed['port']) ? (int) $parsed['port'] : $defaultPort;
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException('Invalid port in remote image URL.');
+        }
+
+        $hostForUrl = strpos($host, ':') !== false ? '['.$host.']' : $host;
+        $portPart = $port !== $defaultPort ? ':'.$port : '';
+        $path = isset($parsed['path']) && $parsed['path'] !== '' ? (string) $parsed['path'] : '/';
+        if ($path[0] !== '/') {
+            $path = '/'.$path;
+        }
+        $queryPart = isset($parsed['query']) ? '?'.$parsed['query'] : '';
+
+        return [
+            'url'    => $scheme.'://'.$hostForUrl.$portPart.$path.$queryPart,
+            'scheme' => $scheme,
+            'host'   => $host,
+            'port'   => $port,
+        ];
+    }
+
+    /**
+     * 执行单跳 cURL 请求，流式直写临时文件，禁用环境代理并绑定已校验公网 IP 列表。
      *
      * @param  string  $url
      * @param  string  $host
      * @param  int  $port
-     * @param  string  $pinnedIp
+     * @param  string[]  $pinnedIps
      * @param  int  $maxBytes
      * @param  int  $timeout
-     * @return array{status: int, bytes: string, location: string, content_type: string}
+     * @return array{status: int, tmp_path: string, location: string, content_type: string}
      */
     protected static function executeCurlHop(
         string $url,
         string $host,
         int $port,
-        string $pinnedIp,
+        array $pinnedIps,
         int $maxBytes,
         int $timeout
     ): array {
+        $tmpPath = tempnam(sys_get_temp_dir(), 'vditor_fetch_');
+        if ($tmpPath === false) {
+            throw new RuntimeException('Failed to create temporary file for remote image.');
+        }
+
+        $fp = @fopen($tmpPath, 'wb');
+        if ($fp === false) {
+            @unlink($tmpPath);
+            throw new RuntimeException('Failed to open temporary file for remote image.');
+        }
+
         $ch = curl_init();
         if ($ch === false) {
+            fclose($fp);
+            @unlink($tmpPath);
             throw new RuntimeException('Failed to initialize cURL.');
         }
 
-        $buffer = '';
+        $writtenBytes = 0;
         $sizeExceeded = false;
         $location = '';
         $contentType = '';
 
-        $formattedIp = strpos($pinnedIp, ':') !== false ? '['.$pinnedIp.']' : $pinnedIp;
-        $resolveEntry = trim($host, '[]').':'.$port.':'.$formattedIp;
-
-        curl_setopt_array($ch, [
+        $curlOptions = [
             CURLOPT_URL            => $url,
             CURLOPT_RETURNTRANSFER => false,
             CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROXY          => '',
+            CURLOPT_NOPROXY        => '*',
             CURLOPT_TIMEOUT        => max(1, $timeout),
             CURLOPT_CONNECTTIMEOUT => min(5, max(1, $timeout)),
-            CURLOPT_PROTOCOLS      => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_LOW_SPEED_LIMIT => 1024,
+            CURLOPT_LOW_SPEED_TIME => 5,
+            CURLOPT_MAXFILESIZE    => $maxBytes,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_RESOLVE        => [$resolveEntry],
             CURLOPT_USERAGENT      => 'Mozilla/5.0 (compatible; DcatAdminVditor/1.1)',
-            CURLOPT_HTTPHEADER     => ['Accept: image/*,*/*;q=0.8'],
+            CURLOPT_HTTPHEADER     => ['Accept: image/png,image/jpeg,image/gif,image/webp,image/bmp,image/*;q=0.8'],
             CURLOPT_HEADERFUNCTION => function ($curl, $headerLine) use (&$location, &$contentType) {
                 $len = strlen($headerLine);
                 $parts = explode(':', $headerLine, 2);
@@ -334,18 +562,43 @@ class RemoteImageFetcher
 
                 return $len;
             },
-            CURLOPT_WRITEFUNCTION => function ($curl, $chunk) use (&$buffer, &$sizeExceeded, $maxBytes) {
+            CURLOPT_WRITEFUNCTION => function ($curl, $chunk) use ($fp, &$writtenBytes, &$sizeExceeded, $maxBytes) {
                 $chunkLen = strlen($chunk);
-                if (strlen($buffer) + $chunkLen > $maxBytes) {
+                if ($writtenBytes + $chunkLen > $maxBytes) {
                     $sizeExceeded = true;
 
                     return 0;
                 }
-                $buffer .= $chunk;
+                $written = fwrite($fp, $chunk);
+                if ($written === false) {
+                    return 0;
+                }
+                $writtenBytes += $written;
 
-                return $chunkLen;
+                return $written;
             },
-        ]);
+        ];
+
+        // 兼容 libcurl 7.85+ 优先使用 CURLOPT_PROTOCOLS_STR，旧版回退 CURLOPT_PROTOCOLS
+        if (defined('CURLOPT_PROTOCOLS_STR')) {
+            $curlOptions[CURLOPT_PROTOCOLS_STR] = 'http,https';
+        } else {
+            $curlOptions[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+        }
+        if (defined('CURLOPT_REDIR_PROTOCOLS_STR')) {
+            $curlOptions[CURLOPT_REDIR_PROTOCOLS_STR] = 'http,https';
+        } elseif (defined('CURLOPT_REDIR_PROTOCOLS')) {
+            $curlOptions[CURLOPT_REDIR_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+        }
+
+        if (! empty($pinnedIps)) {
+            $formattedIps = array_map(function (string $ip) {
+                return strpos($ip, ':') !== false ? '['.$ip.']' : $ip;
+            }, $pinnedIps);
+            $curlOptions[CURLOPT_RESOLVE] = [$host.':'.$port.':'.implode(',', $formattedIps)];
+        }
+
+        curl_setopt_array($ch, $curlOptions);
 
         $ok = curl_exec($ch);
         $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -353,26 +606,29 @@ class RemoteImageFetcher
         if (PHP_VERSION_ID < 80500) {
             curl_close($ch);
         }
+        fclose($fp);
 
         if ($sizeExceeded) {
+            @unlink($tmpPath);
             $maxMb = round($maxBytes / 1024 / 1024, 2);
             throw new InvalidArgumentException("Remote image exceeds maximum allowed size ({$maxMb}MB).");
         }
 
         if ($ok === false && $errno !== 0) {
+            @unlink($tmpPath);
             throw new InvalidArgumentException('Failed to connect to remote image host.');
         }
 
         return [
             'status'       => $httpCode,
-            'bytes'        => $buffer,
+            'tmp_path'     => $tmpPath,
             'location'     => $location,
             'content_type' => $contentType,
         ];
     }
 
     /**
-     * 解析相对或绝对重定向 Location。
+     * 按 RFC 3986 解析相对或绝对重定向 Location（正确处理末尾 / 目录与 ?query 重定向）。
      *
      * @param  string  $baseUrl
      * @param  string  $location
@@ -381,8 +637,23 @@ class RemoteImageFetcher
     public static function resolveRedirectUrl(string $baseUrl, string $location): string
     {
         $location = trim($location);
+        if ($location === '' || preg_match('/[\x00-\x20\x7F\\\\]/', $location)) {
+            throw new InvalidArgumentException('Invalid redirect URL.');
+        }
+
+        // 剥离 fragment
+        $hashPos = strpos($location, '#');
+        if ($hashPos !== false) {
+            $location = substr($location, 0, $hashPos);
+        }
+
         if (preg_match('#^https?://#i', $location)) {
             return $location;
+        }
+
+        // 拒绝非 http/https 协议（如 javascript:, file:, gopher:）
+        if (preg_match('/^[a-z][a-z0-9+.-]*:/i', $location)) {
+            throw new InvalidArgumentException('Redirect to non-HTTP protocol is not allowed.');
         }
 
         $base = @parse_url($baseUrl);
@@ -394,13 +665,24 @@ class RemoteImageFetcher
             return $base['scheme'].':'.$location;
         }
 
-        $origin = $base['scheme'].'://'.$base['host'].(isset($base['port']) ? ':'.$base['port'] : '');
-        if (strpos($location, '/') === 0) {
+        $hostForUrl = strpos($base['host'], ':') !== false ? '['.trim($base['host'], '[]').']' : $base['host'];
+        $origin = $base['scheme'].'://'.$hostForUrl.(isset($base['port']) ? ':'.$base['port'] : '');
+
+        if ($location[0] === '/') {
             return $origin.$location;
         }
 
         $basePath = (string) ($base['path'] ?? '/');
-        $baseDir = rtrim(dirname($basePath), '/');
+        if ($location[0] === '?') {
+            return $origin.($basePath !== '' ? $basePath : '/').$location;
+        }
+
+        // 保留末尾为 / 的目录路径，避免 dirname('/a/b/') 错误上移一层
+        if (substr($basePath, -1) === '/') {
+            $baseDir = rtrim($basePath, '/');
+        } else {
+            $baseDir = rtrim(dirname($basePath), '/');
+        }
 
         return $origin.($baseDir !== '' ? $baseDir : '').'/'.$location;
     }

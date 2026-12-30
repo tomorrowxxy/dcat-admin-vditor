@@ -397,7 +397,7 @@ class UploadControllerTest extends TestCase
         $this->assertStringStartsWith('https://cdn.test/oss/articles/fetched/', $b64Data['data']['url']);
         $this->assertStringEndsWith('.png', $b64Data['data']['url']);
 
-        // 3) 外链图片下载（注入 mock download）走 FileValidator 落盘并返回新 URL
+        // 3) 外链图片下载（注入 mock download）走 FileValidator 落盘并返回新 URL，且支持动态 PHP 路径与扩展名/实际 MIME 不一致场景
         $pngBytes = $this->pngBytes();
         $controller = new class($pngBytes) extends UploadController {
             private string $bytes;
@@ -407,30 +407,35 @@ class UploadControllerTest extends TestCase
                 $this->bytes = $bytes;
             }
 
-            protected function downloadRemoteImage(string $url, int $maxBytes): array
+            protected function downloadRemoteImageToTempFile(string $url, int $maxBytes): array
             {
+                $tmp = tempnam(sys_get_temp_dir(), 'vditor_mock_');
+                file_put_contents($tmp, $this->bytes);
+
                 return [
-                    'bytes'        => $this->bytes,
+                    'tmp_path'     => $tmp,
                     'content_type' => 'image/png',
-                    'final_url'    => 'https://mmbiz.qpic.cn/mmbiz_png/no-ext-path',
+                    'final_url'    => $url,
                 ];
             }
         };
-        $remoteReq = Request::create(
-            '/admin/dcat-vditor/fetch-image',
-            'POST',
-            [],
-            [],
-            [],
-            ['HTTP_X_VDITOR_PAYLOAD' => $token],
-            json_encode(['url' => 'https://mmbiz.qpic.cn/mmbiz_png/no-ext-path'])
-        );
-        $remoteRes = $controller->fetchImage($remoteReq);
-        $remoteData = $remoteRes->getData(true);
-        $this->assertSame(0, $remoteData['code']);
-        $this->assertSame('https://mmbiz.qpic.cn/mmbiz_png/no-ext-path', $remoteData['data']['originalURL']);
-        $this->assertStringStartsWith('https://cdn.test/oss/articles/fetched/', $remoteData['data']['url']);
-        $this->assertStringEndsWith('.png', $remoteData['data']['url']);
+        foreach (['https://mmbiz.qpic.cn/mmbiz_png/no-ext-path', 'https://img.example.com/getimg.php?id=1', 'https://img.example.com/photo.jpg'] as $remoteUrl) {
+            $remoteReq = Request::create(
+                '/admin/dcat-vditor/fetch-image',
+                'POST',
+                [],
+                [],
+                [],
+                ['HTTP_X_VDITOR_PAYLOAD' => $token],
+                json_encode(['url' => $remoteUrl])
+            );
+            $remoteRes = $controller->fetchImage($remoteReq);
+            $remoteData = $remoteRes->getData(true);
+            $this->assertSame(0, $remoteData['code'], "Failed for URL: {$remoteUrl}");
+            $this->assertSame($remoteUrl, $remoteData['data']['originalURL']);
+            $this->assertStringStartsWith('https://cdn.test/oss/articles/fetched/', $remoteData['data']['url']);
+            $this->assertStringEndsWith('.png', $remoteData['data']['url']);
+        }
 
         // 4) SSRF 内网地址直接返回错误且不落盘
         $ssrfReq = Request::create(
@@ -446,5 +451,65 @@ class UploadControllerTest extends TestCase
         $ssrfData = $ssrfRes->getData(true);
         $this->assertSame(1, $ssrfData['code']);
         $this->assertNotEmpty($ssrfData['msg']);
+
+        // 5) 含 XSS 标签的同域 URL 不得走同域直返，且响应 JSON 经过 JSON_HEX_TAG 编码
+        $xssUrl = 'https://cdn.test/oss/a.png?x=<img src=x onerror=alert(1)>';
+        $xssReq = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $token],
+            json_encode(['url' => $xssUrl])
+        );
+        $xssRes = (new UploadController())->fetchImage($xssReq);
+        $this->assertSame(1, $xssRes->getData(true)['code']);
+        $this->assertStringNotContainsString('<img', $xssRes->getContent());
+
+        // 6) 即使字段允许 pdf/svg，fetch-image 仍强制只允许安全图片（阻止通过外链抓取 PDF/SVG）
+        $pdfToken = $this->signPayload(['extensions' => ['png', 'pdf', 'svg'], 'link_to_img' => true]);
+        $pdfController = new class extends UploadController {
+            protected function downloadRemoteImageToTempFile(string $url, int $maxBytes): array
+            {
+                $tmp = tempnam(sys_get_temp_dir(), 'vditor_mock_pdf_');
+                file_put_contents($tmp, "%PDF-1.4\n%fake pdf content");
+
+                return [
+                    'tmp_path'     => $tmp,
+                    'content_type' => 'application/pdf',
+                    'final_url'    => $url,
+                ];
+            }
+        };
+        $pdfReq = Request::create(
+            '/admin/dcat-vditor/fetch-image',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_X_VDITOR_PAYLOAD' => $pdfToken],
+            json_encode(['url' => 'https://example.com/doc.pdf'])
+        );
+        $this->assertSame(1, $pdfController->fetchImage($pdfReq)->getData(true)['code']);
+    }
+
+    public function testMissingActorFieldsInPayloadFailClosedWith403(): void
+    {
+        // 缺少 uid / guard / prefix 字段的旧/伪造载荷必须严格拒绝（fail-closed）
+        $secret = UploadPayload::resolveSecret($this->appKey);
+        $incompleteToken = UploadPayload::sign([
+            'disk'       => 'public',
+            'dir'        => 'vditor/images',
+            'max_size'   => 1024 * 1024,
+            'extensions' => ['png'],
+        ], $secret);
+
+        $req = $this->makeUploadRequest([
+            '_vditor_payload' => $incompleteToken,
+        ], [
+            'file' => [$this->makeUploadedFile($this->pngBytes(), 'ok.png')],
+        ]);
+        $this->assertSame(403, (new UploadController())->upload($req)->getStatusCode());
     }
 }

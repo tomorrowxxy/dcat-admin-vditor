@@ -66,9 +66,14 @@ class Vditor extends AbstractField
         // 强制映射为 Vditor 4.0.1 合法语言枚举，防止 Vditor.preview() 异步抛错
         $merged['lang'] = FormVditor::resolveLocale((string) ($merged['lang'] ?? 'auto'));
 
+        $explicitContentTheme = (isset($options['theme']['current']) && is_string($options['theme']['current']) && $options['theme']['current'] !== '')
+            ? $options['theme']['current']
+            : null;
+
         $previewConfig = [
-            'options'   => $merged,
-            'themeMode' => $themeMode,
+            'options'              => $merged,
+            'themeMode'            => $themeMode,
+            'explicitContentTheme' => $explicitContentTheme,
         ];
 
         return Admin::view('ugeek.dcat-admin-vditor::show.vditor', [

@@ -119,6 +119,13 @@ class Vditor extends Field
     protected $explicitContentTheme;
 
     /**
+     * 仅用于内置 fetch-image 的 HMAC 令牌（独立于 extraData，避免跨源 uploadUrl 时泄露给第三方）。
+     *
+     * @var string|null
+     */
+    protected $builtinFetchPayload;
+
+    /**
      * @var bool|null
      */
     protected $uploadEnabled;
@@ -545,6 +552,12 @@ class Vditor extends Field
 
         if (isset($extra['preview']) && is_array($extra['preview'])) {
             unset($extra['preview']['url']);
+            if (isset($extra['preview']['theme']) && is_array($extra['preview']['theme'])) {
+                unset($extra['preview']['theme']['path']);
+                if (empty($extra['preview']['theme'])) {
+                    unset($extra['preview']['theme']);
+                }
+            }
             if (isset($extra['preview']['markdown']) && is_array($extra['preview']['markdown'])) {
                 unset($extra['preview']['markdown']['sanitize']);
                 if (empty($extra['preview']['markdown'])) {
@@ -554,6 +567,17 @@ class Vditor extends Field
             if (empty($extra['preview'])) {
                 unset($extra['preview']);
             }
+        }
+
+        if (isset($extra['hint']) && is_array($extra['hint'])) {
+            unset($extra['hint']['emojiTail'], $extra['hint']['emoji'], $extra['hint']['emojiPath']);
+            if (empty($extra['hint'])) {
+                unset($extra['hint']);
+            }
+        }
+
+        if (isset($extra['icon']) && ! in_array($extra['icon'], ['ant', 'material'], true)) {
+            unset($extra['icon']);
         }
 
         if (isset($extra['toolbar']) && is_array($extra['toolbar'])) {
@@ -681,6 +705,18 @@ class Vditor extends Field
             $merged['minHeight'] = (int) $merged['height'];
         }
 
+        // 若用户通过 options(['preview' => ['theme' => ['current' => '...']]]) 显式设置了内容主题，同步记录
+        $explicitContentTheme = $this->explicitContentTheme;
+        if (
+            $explicitContentTheme === null
+            && isset($fieldOptions['preview']['theme']['current'])
+            && is_string($fieldOptions['preview']['theme']['current'])
+            && $fieldOptions['preview']['theme']['current'] !== ''
+        ) {
+            $explicitContentTheme = $fieldOptions['preview']['theme']['current'];
+            $this->explicitContentTheme = $explicitContentTheme;
+        }
+
         // 同步处理上传配置
         $merged = $this->applyUploadOptions($merged);
 
@@ -715,11 +751,13 @@ class Vditor extends Field
         }
 
         $themeMode = $this->resolveThemeMode();
+        $builtOptions = $this->buildVditorOptions();
         $vditorConfig = [
-            'options'              => $this->buildVditorOptions(),
+            'options'              => $builtOptions,
             'themeMode'            => $themeMode,
             'previewDevice'        => $this->resolvePreviewDevice(),
             'explicitContentTheme' => $this->explicitContentTheme,
+            'fetchPayload'         => $this->builtinFetchPayload,
             'readOnly'             => $isReadonly,
             'disabled'             => $isDisabled,
             'i18n'                 => [
@@ -789,11 +827,15 @@ class Vditor extends Field
      */
     protected function applyUploadOptions(array $options): array
     {
+        $this->builtinFetchPayload = null;
         $enabled = $this->uploadEnabled !== null
             ? $this->uploadEnabled
             : $this->settingBool('upload_enable', true);
 
-        if (! $enabled) {
+        $hasExplicitLinkToImg = $this->builtinLinkToImg
+            || ($this->customLinkToImgUrl !== null && trim($this->customLinkToImgUrl) !== '');
+
+        if (! $enabled && ! $hasExplicitLinkToImg) {
             unset($options['upload']);
             return $options;
         }
@@ -809,10 +851,13 @@ class Vditor extends Field
                 $this->setting('upload_extensions', FileValidator::DEFAULT_ALLOWED_EXTENSIONS)
             );
 
-        $useBuiltinUrl = $this->customUploadUrl === null;
-        $url = $useBuiltinUrl
-            ? $this->resolveEndpointUrl('dcat-vditor/upload')
-            : $this->resolveEndpointUrl($this->customUploadUrl);
+        $useBuiltinUrl = $enabled && $this->customUploadUrl === null;
+        $url = '';
+        if ($enabled) {
+            $url = $useBuiltinUrl
+                ? $this->resolveEndpointUrl('dcat-vditor/upload')
+                : $this->resolveEndpointUrl($this->customUploadUrl);
+        }
 
         $linkToImgUrl = '';
         $useBuiltinLinkToImg = false;
@@ -823,16 +868,13 @@ class Vditor extends Field
             $useBuiltinLinkToImg = true;
         }
 
-        $isExternalUrl = ! $useBuiltinUrl && (bool) preg_match('#^https?://#i', $url);
-        $isExternalLinkToImg = $linkToImgUrl !== '' && (bool) preg_match('#^https?://#i', $linkToImgUrl);
-
         $upload = [
             'url'             => $url,
             'fieldName'       => 'file[]',
             'multiple'        => true,
             'max'             => $maxSizeBytes,
             'accept'          => FileValidator::toAcceptString($allowedExtensions),
-            'withCredentials' => ! $isExternalUrl && ! $isExternalLinkToImg,
+            'withCredentials' => true,
             'extraData'       => [],
             'linkToImgUrl'    => $linkToImgUrl,
         ];
@@ -865,7 +907,14 @@ class Vditor extends Field
             }
 
             $builtinToken = UploadPayload::sign($payloadData, UploadPayload::resolveSecret());
-            $upload['extraData']['_vditor_payload'] = $builtinToken;
+
+            // 仅当上传地址确实是内置接口时才放入 extraData，避免跨源 uploadUrl 将 HMAC 令牌泄露给第三方
+            if ($useBuiltinUrl) {
+                $upload['extraData']['_vditor_payload'] = $builtinToken;
+            }
+            if ($useBuiltinLinkToImg) {
+                $this->builtinFetchPayload = $builtinToken;
+            }
         }
 
         if (isset($options['upload']) && is_array($options['upload'])) {
@@ -873,10 +922,8 @@ class Vditor extends Field
         }
 
         // 使用内置接口时，确保签名载荷与地址不被意外覆写
-        if ($builtinToken !== null) {
-            if ($useBuiltinUrl) {
-                $upload['url'] = $url;
-            }
+        if ($useBuiltinUrl && $builtinToken !== null) {
+            $upload['url'] = $url;
             $upload['extraData']['_vditor_payload'] = $builtinToken;
         }
 
@@ -885,6 +932,13 @@ class Vditor extends Field
             $upload['linkToImgUrl'] = $linkToImgUrl;
         } elseif (! isset($upload['linkToImgUrl'])) {
             $upload['linkToImgUrl'] = '';
+        }
+
+        // 在合并完所有 upload 选项之后再计算 withCredentials，确保通过 options() 传入跨源地址时也不会误发凭据
+        $finalUploadExternal = ! empty($upload['url']) && (bool) preg_match('#^https?://#i', (string) $upload['url']);
+        $finalLinkToImgExternal = ! empty($upload['linkToImgUrl']) && (bool) preg_match('#^https?://#i', (string) $upload['linkToImgUrl']);
+        if (! isset($options['upload']['withCredentials'])) {
+            $upload['withCredentials'] = ! $finalUploadExternal && ! $finalLinkToImgExternal;
         }
 
         $options['upload'] = $upload;
